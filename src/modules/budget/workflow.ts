@@ -256,24 +256,27 @@ function pendingLevel(doc: WorkflowDoc, row: WorkflowRow) {
   return level;
 }
 
-budgetWorkflowRouter.post('/:docType/:id/approve', async (req, res) => {
-  const { doc, row } = await load(req.params.docType, req.params.id);
+/** RP1-264: approves the current level of one document (also used by the bulk approve of Budget Approval). */
+export async function approveDoc(docType: string, id: string, comment: unknown, userId: string) {
+  const { doc, row } = await load(docType, id);
   const level = pendingLevel(doc, row);
   const last = (row.currentStep ?? 0) + 1 >= levelsOf(row).length;
-  const body = (req.body ?? {}) as Record<string, unknown>;
   await move(
     doc,
     row,
     last
       ? { status: 'APPROVED', currentStep: null, decidedAt: new Date() }
       : { currentStep: (row.currentStep ?? 0) + 1 },
-    { action: 'APPROVED', level, comment: optional(body.comment) },
-    currentUserId(req),
+    { action: 'APPROVED', level, comment: optional(comment) },
+    userId,
     last,
   );
-  res.json(
-    await workflowView(doc.docType, (await doc.find(row.id)) as WorkflowRow & Record<string, unknown>),
-  );
+  return workflowView(doc.docType, (await doc.find(row.id)) as WorkflowRow & Record<string, unknown>);
+}
+
+budgetWorkflowRouter.post('/:docType/:id/approve', async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  res.json(await approveDoc(req.params.docType, req.params.id, body.comment, currentUserId(req)));
 });
 
 budgetWorkflowRouter.post('/:docType/:id/reject', async (req, res) => {

@@ -5,6 +5,9 @@ import { requireAuth } from './middleware/auth.js';
 import { budgetExtrasRouter, budgetsRouter } from './modules/budget/budgets.js';
 import { departmentBudgetExtrasRouter, departmentBudgetsRouter } from './modules/budget/departmentBudgets.js';
 import { budgetExpenseExtrasRouter, budgetExpensesRouter } from './modules/budget/expenses.js';
+import { budgetApprovalsRouter } from './modules/budget/approvals.js';
+import { budgetVsActualRouter } from './modules/budget/budgetVsActual.js';
+import { budgetDashboardRouter } from './modules/budget/dashboard.js';
 import { budgetOverviewRouter } from './modules/budget/overview.js';
 import { budgetRevisionExtrasRouter, budgetRevisionsRouter } from './modules/budget/revisions.js';
 import { budgetTransferExtrasRouter, budgetTransfersRouter } from './modules/budget/transfers.js';
@@ -124,7 +127,8 @@ api.use('/budget-workflow', budgetWorkflowRouter);
 api.use('/budget-expenses', budgetExpenseExtrasRouter, budgetExpensesRouter);
 api.use('/budget-revisions', budgetRevisionExtrasRouter, budgetRevisionsRouter);
 api.use('/budget-transfers', budgetTransferExtrasRouter, budgetTransfersRouter);
-api.use('/budget', budgetOverviewRouter);
+api.use('/budget-approvals', budgetApprovalsRouter);
+api.use('/budget', budgetOverviewRouter, budgetDashboardRouter, budgetVsActualRouter);
 api.use('/documents', documentDashboardRouter, documentExtrasRouter, documentRenewalRouter, documentsRouter);
 
 // RP1-W Weather Management
