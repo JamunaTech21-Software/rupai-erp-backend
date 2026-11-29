@@ -3,9 +3,7 @@ import { Router } from 'express';
 import { docsPaths } from '../../docs/openapi.js';
 import { AppError } from '../../lib/errors.js';
 import { exportFormat, sendExport } from '../../lib/export.js';
-import { todayDhaka } from '../weather/entries.js';
-import { budgetSettings, financialYearRange } from './settings.js';
-import { LEVEL_LABELS, type Report, loadReport, pct, sum } from './reportCore.js';
+import { LEVEL_LABELS, type Report, loadReport, pct, sum, withYtd } from './reportCore.js';
 
 /**
  * RP1-270 B.12 Budget vs Actual (`/budget-vs-actual`, `images/8.jpeg`): `GET /budget/budget-vs-actual?estate=
@@ -15,22 +13,6 @@ import { LEVEL_LABELS, type Report, loadReport, pct, sum } from './reportCore.js
  * utilization bars and Key Insights.
  */
 export const budgetVsActualRouter = Router();
-
-/** Year to date unless the page sends a period. */
-async function withYtd(query: Record<string, unknown>) {
-  if (query.from || query.to) return query;
-  const s = await budgetSettings();
-  const fy =
-    typeof query.financialYear === 'string' && query.financialYear
-      ? query.financialYear
-      : s.defaultFinancialYear;
-  if (!/^\d{4}-\d{4}$/.test(fy)) return query;
-  const { from, to } = financialYearRange(fy, s.yearStartMonth);
-  const now = todayDhaka().slice(0, 7);
-  return now >= from.slice(0, 7) && now <= to.slice(0, 7)
-    ? { ...query, from: from.slice(0, 7), to: now }
-    : query;
-}
 
 function table(r: Report, view: string) {
   const keys =

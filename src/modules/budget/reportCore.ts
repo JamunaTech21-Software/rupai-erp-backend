@@ -3,6 +3,7 @@ import { AppError } from '../../lib/errors.js';
 import { round2 } from './budgets.js';
 import { BUDGET_DEPARTMENTS, OTHER_COST_CENTERS, headOf, labelIn } from './heads.js';
 import { budgetSettings, financialYearRange, fyLabel } from './settings.js';
+import { todayDhaka } from '../weather/entries.js';
 import { statusLabel } from './workflow.js';
 
 /**
@@ -212,3 +213,20 @@ export const LEVEL_LABELS: Record<string, string> = {
   OVER_BUDGET: 'Over Budget',
   NO_BUDGET: 'No Budget',
 };
+
+/** Period default of Budget vs Actual and Budget Utilization: year to date (start of the year to this month), or the
+ * whole year when today is outside it. A period the page sends is kept. */
+export async function withYtd(query: Record<string, unknown>) {
+  if (query.from || query.to) return query;
+  const s = await budgetSettings();
+  const fy =
+    typeof query.financialYear === 'string' && query.financialYear
+      ? query.financialYear
+      : s.defaultFinancialYear;
+  if (!/^\d{4}-\d{4}$/.test(fy)) return query;
+  const { from, to } = financialYearRange(fy, s.yearStartMonth);
+  const now = todayDhaka().slice(0, 7);
+  return now >= from.slice(0, 7) && now <= to.slice(0, 7)
+    ? { ...query, from: from.slice(0, 7), to: now }
+    : query;
+}
