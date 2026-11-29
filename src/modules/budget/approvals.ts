@@ -7,7 +7,8 @@ import { currentUserId } from '../../lib/resource.js';
 import { describe } from '../files/service.js';
 import { round2 } from './budgets.js';
 import { BUDGET_DEPARTMENTS, CATEGORY_LABELS, headOf, labelIn } from './heads.js';
-import { budgetSettings, financialYearRange, fyLabel } from './settings.js';
+import { budgetSettings, fyLabel } from './settings.js';
+import { todayDhaka } from '../weather/entries.js';
 import { approveDoc, statusLabel, workflowView } from './workflow.js';
 
 /**
@@ -256,12 +257,22 @@ budgetApprovalsRouter.get('/', async (req, res) => {
   });
   const last = new Map<string, string>();
   for (const l of lastActions) if (!last.has(l.docId)) last.set(l.docId, l.action);
-  const { from } = financialYearRange(fy, settings.yearStartMonth);
+  // Monthly Approval Trend (RP1-279): the 12 calendar months (Dhaka) ending with the later of today and the latest
+  // request date, not the financial year's months: budgets are mostly approved before their year starts. A request
+  // dated before the first month counts in the first month, so the chart always adds up to `counts`.
+  const mk = (d: Date | null) => (d ? new Date(d.getTime() + 6 * 3600 * 1000).toISOString().slice(0, 7) : '');
+  const dateOf = (i: Item) => mk(i.status === 'PENDING' ? i.submittedAt : (i.decidedAt ?? i.submittedAt));
+  const end = [todayDhaka().slice(0, 7), ...all.map(dateOf)].reduce((a, b) => (b > a ? b : a));
   const monthKeys = Array.from({ length: 12 }, (_, i) => {
-    const d = new Date(Date.UTC(Number(from.slice(0, 4)), Number(from.slice(5, 7)) - 1 + i, 1));
-    return { key: d.toISOString().slice(0, 7), label: `${MONTHS[d.getUTCMonth()]}` };
+    const d = new Date(Date.UTC(Number(end.slice(0, 4)), Number(end.slice(5, 7)) - 12 + i, 1));
+    const key = d.toISOString().slice(0, 7);
+    return { key, year: d.getUTCFullYear(), label: `${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}` };
   });
-  const mk = (d: Date | null) => (d ? d.toISOString().slice(0, 7) : '');
+  const first = (monthKeys[0] as { key: string }).key;
+  const monthOf = (i: Item) => {
+    const m = dateOf(i);
+    return !m || m < first ? first : m;
+  };
   res.json({
     financialYear: fy,
     financialYearLabel: fyLabel(fy),
@@ -315,11 +326,17 @@ budgetApprovalsRouter.get('/', async (req, res) => {
     }),
     monthlyTrend: monthKeys.map((m) => ({
       month: m.key,
+      year: m.year,
       label: m.label,
-      approved: all.filter((i) => i.status === 'APPROVED' && mk(i.decidedAt) === m.key).length,
-      rejected: all.filter((i) => i.status === 'REJECTED' && mk(i.decidedAt) === m.key).length,
-      pending: all.filter((i) => i.status === 'PENDING' && mk(i.submittedAt) === m.key).length,
+      approved: all.filter((i) => i.status === 'APPROVED' && monthOf(i) === m.key).length,
+      rejected: all.filter((i) => i.status === 'REJECTED' && monthOf(i) === m.key).length,
+      pending: all.filter((i) => i.status === 'PENDING' && monthOf(i) === m.key).length,
     })),
+    monthlyTrendRange: {
+      from: first,
+      to: end,
+      label: `${(monthKeys[0] as { label: string }).label} – ${(monthKeys[11] as { label: string }).label}`,
+    },
   });
 });
 
