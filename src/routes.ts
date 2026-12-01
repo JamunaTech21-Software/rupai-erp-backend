@@ -2,6 +2,7 @@ import { Router } from 'express';
 
 import { optionsRouter } from './lib/resource.js';
 import { requireAuth } from './middleware/auth.js';
+import { budgetDetailsRouter } from './modules/budget/budgetDetails.js';
 import { budgetExtrasRouter, budgetsRouter } from './modules/budget/budgets.js';
 import { departmentBudgetExtrasRouter, departmentBudgetsRouter } from './modules/budget/departmentBudgets.js';
 import { budgetExpenseExtrasRouter, budgetExpensesRouter } from './modules/budget/expenses.js';
@@ -122,7 +123,7 @@ api.use('/document-categories', documentCategoryExtrasRouter, documentCategories
 api.use('/document-types', documentTypeExpiryRouter, documentTypeExtrasRouter, documentTypesRouter);
 api.use('/document-settings', documentSettingsRouter);
 api.use('/budget-settings', budgetSettingsRouter);
-api.use('/budgets', budgetAllocationViewRouter, budgetExtrasRouter, budgetsRouter);
+api.use('/budgets', budgetAllocationViewRouter, budgetDetailsRouter, budgetExtrasRouter, budgetsRouter);
 api.use('/budget-allocations', budgetAllocationExtrasRouter, budgetAllocationsRouter);
 api.use('/department-budgets', departmentBudgetExtrasRouter, departmentBudgetsRouter);
 api.use('/budget-workflow', budgetWorkflowRouter);

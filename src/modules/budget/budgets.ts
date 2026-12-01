@@ -4,7 +4,7 @@ import ExcelJS from 'exceljs';
 import { Router } from 'express';
 
 import { docsPaths } from '../../docs/openapi.js';
-import { paren, show } from '../../lib/approval.js';
+import { paren, pendingBadges, show } from '../../lib/approval.js';
 import { db } from '../../lib/db.js';
 import { AppError, notFound } from '../../lib/errors.js';
 import { list, longText, num, oneOf, ref, reqDate, text } from '../../lib/fields.js';
@@ -261,6 +261,12 @@ export const budgetsRouter = defineResource('/budgets', {
       select: { budgetId: true, category: true, department: true, annualAmount: true, monthAmounts: true },
     });
     const out = new Map<string, Record<string, unknown>>();
+    // RP1-280: an Approved budget's name, remarks and attachments can be changed (with approval) when nothing
+    // is pending for it.
+    const pending = await pendingBadges(
+      'budget',
+      rows.map((r) => String(r.id)),
+    );
     for (const r of rows) {
       const mine = lines.filter((l) => l.budgetId === r.id);
       const total = (cat?: string) =>
@@ -278,6 +284,7 @@ export const budgetsRouter = defineResource('/budgets', {
         departments: new Set(mine.map((l) => l.department)).size,
         monthlyAllocationMonths: 12,
         monthTotals: months,
+        detailsEditable: r.status === 'APPROVED' && !pending.has(String(r.id)),
       });
     }
     return out;
