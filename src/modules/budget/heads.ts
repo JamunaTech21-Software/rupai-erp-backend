@@ -1,6 +1,7 @@
 import { docsPaths } from '../../docs/openapi.js';
 import { db } from '../../lib/db.js';
 import { optionsRouter } from '../../lib/resource.js';
+import { plannedOf } from './planned.js';
 
 /**
  * RP1-242 B.2 Budget Heads and Sub Heads: a fixed list from the budget designs (decision 2026-11-26; no page, no
@@ -158,9 +159,19 @@ export const labelIn = (list: Option[], value: unknown) => list.find((o) => o.va
 const numbered = <T extends object>(list: T[]) => list.map((o, i) => ({ id: i + 1, ...o }));
 const q = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
 
-optionsRouter.get('/budget-heads', (req, res) => {
+optionsRouter.get('/budget-heads', async (req, res) => {
   const category = q(req.query.category).toUpperCase();
-  const list = BUDGET_HEADS.filter((h) => !category || category === 'ALL' || h.category === category);
+  let list = BUDGET_HEADS.filter((h) => !category || category === 'ALL' || h.category === category);
+  // RP1-283 with ?budget=: only the heads the annual budget planned (for ?department= when given).
+  const budget = q(req.query.budget);
+  const department = q(req.query.department);
+  let plannedAmount: ((head: string) => number) | null = null;
+  if (budget) {
+    const p = await plannedOf(budget);
+    const mine = (l: { department: string }) => !department || l.department === department;
+    list = list.filter((h) => p.lines.some((l) => mine(l) && l.head === h.value));
+    plannedAmount = (head) => p.planned((l) => mine(l) && l.head === head);
+  }
   res.json(
     numbered(
       list.map((h) => ({
@@ -170,6 +181,7 @@ optionsRouter.get('/budget-heads', (req, res) => {
         categoryLabel: CATEGORY_LABELS[h.category],
         defaultUnit: h.unit,
         defaultUnitLabel: labelIn(UNITS, h.unit),
+        ...(plannedAmount ? { plannedAmount: plannedAmount(h.value) } : {}),
       })),
     ),
   );
@@ -183,8 +195,47 @@ optionsRouter.get('/budget-sub-heads', (req, res) => {
   res.json(numbered(list));
 });
 
-optionsRouter.get('/budget-departments', (_req, res) => {
-  res.json(numbered(BUDGET_DEPARTMENTS));
+/** RP1-283 with ?budget=: only the departments the annual budget planned, with planned / allocated / remaining
+ * (`exclude` = the department budget being edited). */
+optionsRouter.get('/budget-departments', async (req, res) => {
+  const budget = q(req.query.budget);
+  if (!budget) return void res.json(numbered(BUDGET_DEPARTMENTS));
+  const p = await plannedOf(budget, q(req.query.exclude) || undefined);
+  res.json(
+    numbered(
+      BUDGET_DEPARTMENTS.filter((d) => p.lines.some((l) => l.department === d.value)).map((d) => {
+        const plannedAmount = p.planned((l) => l.department === d.value);
+        const alreadyAllocated = p.allocated(d.value);
+        return {
+          ...d,
+          plannedAmount,
+          alreadyAllocated,
+          remaining: Math.round((plannedAmount - alreadyAllocated) * 100) / 100,
+        };
+      }),
+    ),
+  );
+});
+
+/** RP1-283 Budget Category: OPEX / CAPEX; with ?budget= (and ?department=) only the planned ones, `default` on the
+ * only one. */
+optionsRouter.get('/budget-categories', async (req, res) => {
+  const all = Object.entries(CATEGORY_LABELS).map(([value, label]) => ({ value, label }));
+  const budget = q(req.query.budget);
+  if (!budget) return void res.json(numbered(all.map((c) => ({ ...c, default: false }))));
+  const department = q(req.query.department);
+  const p = await plannedOf(budget);
+  const mine = (l: { department: string }) => !department || l.department === department;
+  const list = all.filter((c) => p.lines.some((l) => mine(l) && l.category === c.value));
+  res.json(
+    numbered(
+      list.map((c) => ({
+        ...c,
+        plannedAmount: p.planned((l) => mine(l) && l.category === c.value),
+        default: list.length === 1,
+      })),
+    ),
+  );
 });
 
 optionsRouter.get('/budget-units', (_req, res) => {
@@ -213,7 +264,8 @@ optionsRouter.get('/budget-cost-centers', async (req, res) => {
 docsPaths['/options/budget-heads'] = {
   get: {
     tags: ['Budget'],
-    summary: 'Budget heads (?category=OPEX|CAPEX) with category and usual unit',
+    summary:
+      'Budget heads (?category=OPEX|CAPEX) with category and usual unit; ?budget=&department= only the planned ones with plannedAmount',
     responses: { '200': { description: 'list' } },
   },
 };
@@ -227,7 +279,15 @@ docsPaths['/options/budget-sub-heads'] = {
 docsPaths['/options/budget-departments'] = {
   get: {
     tags: ['Budget'],
-    summary: "Budget's six departments",
+    summary:
+      "Budget's six departments; ?budget=(&exclude=) only the planned ones with plannedAmount, alreadyAllocated, remaining",
+    responses: { '200': { description: 'list' } },
+  },
+};
+docsPaths['/options/budget-categories'] = {
+  get: {
+    tags: ['Budget'],
+    summary: 'OPEX / CAPEX; ?budget=&department= only the planned ones with plannedAmount and default',
     responses: { '200': { description: 'list' } },
   },
 };
