@@ -224,6 +224,7 @@ model Estate {
   weatherEntries  WeatherEntry[]
   budgets         Budget[]
   budgetExpenses  BudgetExpense[]
+  financialYears  FinancialYear[]
 
   @@index([estateCode])
   @@index([deletedAt, createdAt])
@@ -1387,10 +1388,12 @@ model Season {
 
 /// RP1-286 Financial Year (Master Data, no design: decision 2026-12-03). `code` is the YYYY-YYYY value budgets and
 /// expenses store; custom start and end dates; OPEN or CLOSED; exactly one current year (Budget Settings follows
-/// it). Code unique in the table (deleted rows too) so the budget tables can link to it (RP1-287).
+/// it). RP1-291: per estate; code unique per estate (deleted rows too) so the budget tables link on (estate, code).
 model FinancialYear {
   id        String    @id @db.Char(26)
-  code      String    @unique @db.VarChar(9)
+  /// RP1-291 each estate has its own years.
+  estate    String    @map("estate_id") @db.Char(26)
+  code      String    @db.VarChar(9)
   name      String    @db.VarChar(60)
   startDate DateTime  @map("start_date") @db.Date
   endDate   DateTime  @map("end_date") @db.Date
@@ -1411,7 +1414,10 @@ model FinancialYear {
   budgetExpenses    BudgetExpense[]
   budgetRevisions   BudgetRevision[]
   budgetTransfers   BudgetTransfer[]
+  estateRef         Estate             @relation(fields: [estate], references: [id])
 
+  /// Unique per estate, deleted rows too (the budget tables link to it).
+  @@unique([estate, code])
   @@index([deletedAt, startDate])
   @@map("financial_years")
 }
@@ -2174,8 +2180,8 @@ model Budget {
   budgetName       String        @map("budget_name") @db.VarChar(150)
   /// "2026-2027"
   financialYear    String        @map("financial_year") @db.VarChar(9)
-  /// RP1-287 the year in Master Data → Financial Year.
-  financialYearRef FinancialYear @relation(fields: [financialYear], references: [code], onDelete: Restrict, onUpdate: Restrict)
+  /// RP1-287 / RP1-291 the estate's year in Master Data → Financial Year.
+  financialYearRef FinancialYear @relation(fields: [estate, financialYear], references: [estate, code], onDelete: Restrict, onUpdate: Restrict)
   estate           String        @map("estate_id") @db.Char(26)
   /// ANNUAL
   budgetType       String        @map("budget_type") @db.VarChar(10)
@@ -2266,8 +2272,8 @@ model DepartmentBudget {
   budgetName       String        @map("budget_name") @db.VarChar(150)
   budget           String        @map("budget_id") @db.Char(26)
   financialYear    String        @map("financial_year") @db.VarChar(9)
-  /// RP1-287 the year in Master Data → Financial Year.
-  financialYearRef FinancialYear @relation(fields: [financialYear], references: [code], onDelete: Restrict, onUpdate: Restrict)
+  /// RP1-287 / RP1-291 the estate's year in Master Data → Financial Year.
+  financialYearRef FinancialYear @relation(fields: [estate, financialYear], references: [estate, code], onDelete: Restrict, onUpdate: Restrict)
   estate           String        @map("estate_id") @db.Char(26)
   budgetType       String        @map("budget_type") @db.VarChar(10)
   department       String        @db.VarChar(30)
@@ -2329,8 +2335,8 @@ model BudgetAllocation {
   code             String        @db.VarChar(30)
   budget           String        @map("budget_id") @db.Char(26)
   financialYear    String        @map("financial_year") @db.VarChar(9)
-  /// RP1-287 the year in Master Data → Financial Year.
-  financialYearRef FinancialYear @relation(fields: [financialYear], references: [code], onDelete: Restrict, onUpdate: Restrict)
+  /// RP1-287 / RP1-291 the estate's year in Master Data → Financial Year.
+  financialYearRef FinancialYear @relation(fields: [estate, financialYear], references: [estate, code], onDelete: Restrict, onUpdate: Restrict)
   estate           String        @map("estate_id") @db.Char(26)
   allocationMethod String        @map("allocation_method") @db.VarChar(10)
   notes            String?       @db.Text
@@ -2377,8 +2383,8 @@ model BudgetExpense {
   code             String        @db.VarChar(30)
   expenseDate      DateTime      @map("expense_date") @db.Date
   financialYear    String        @map("financial_year") @db.VarChar(9)
-  /// RP1-287 the year in Master Data → Financial Year.
-  financialYearRef FinancialYear @relation(fields: [financialYear], references: [code], onDelete: Restrict, onUpdate: Restrict)
+  /// RP1-287 / RP1-291 the estate's year in Master Data → Financial Year.
+  financialYearRef FinancialYear @relation(fields: [estate, financialYear], references: [estate, code], onDelete: Restrict, onUpdate: Restrict)
   estate           String        @map("estate_id") @db.Char(26)
   department       String        @db.VarChar(30)
   costCenter       String        @map("cost_center") @db.VarChar(26)
@@ -2419,8 +2425,8 @@ model BudgetRevision {
   revisionNo       String        @map("revision_no") @db.VarChar(6)
   budget           String        @map("budget_id") @db.Char(26)
   financialYear    String        @map("financial_year") @db.VarChar(9)
-  /// RP1-287 the year in Master Data → Financial Year.
-  financialYearRef FinancialYear @relation(fields: [financialYear], references: [code], onDelete: Restrict, onUpdate: Restrict)
+  /// RP1-287 / RP1-291 the estate's year in Master Data → Financial Year.
+  financialYearRef FinancialYear @relation(fields: [estate, financialYear], references: [estate, code], onDelete: Restrict, onUpdate: Restrict)
   estate           String        @map("estate_id") @db.Char(26)
   department       String        @db.VarChar(30)
   /// OPEX | CAPEX
@@ -2478,8 +2484,8 @@ model BudgetTransfer {
   transferDate     DateTime      @map("transfer_date") @db.Date
   budget           String        @map("budget_id") @db.Char(26)
   financialYear    String        @map("financial_year") @db.VarChar(9)
-  /// RP1-287 the year in Master Data → Financial Year.
-  financialYearRef FinancialYear @relation(fields: [financialYear], references: [code], onDelete: Restrict, onUpdate: Restrict)
+  /// RP1-287 / RP1-291 the estate's year in Master Data → Financial Year.
+  financialYearRef FinancialYear @relation(fields: [estate, financialYear], references: [estate, code], onDelete: Restrict, onUpdate: Restrict)
   estate           String        @map("estate_id") @db.Char(26)
   department       String        @db.VarChar(30)
   transferType     String        @default("WITHIN_DEPARTMENT") @map("transfer_type") @db.VarChar(20)

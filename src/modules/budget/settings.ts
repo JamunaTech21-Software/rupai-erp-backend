@@ -11,7 +11,14 @@ import { toJson } from '../../lib/serialize.js';
 import { sameFields } from '../../lib/unchanged.js';
 import { z } from '../../lib/validation.js';
 import { zodFields } from '../../middleware/error-handler.js';
-import { currentYear, isoDay, rangeOf } from '../master/yearLookup.js';
+import {
+  currentYear,
+  currentYears,
+  defaultYear,
+  defaultYearOf,
+  isoDay,
+  rangeOf,
+} from '../master/yearLookup.js';
 import { todayDhaka } from '../weather/entries.js';
 
 /**
@@ -116,21 +123,35 @@ export function financialYearOf(date: string, startMonth: number) {
 }
 export const fyLabel = (fy: string) => fy.replace('-', '–');
 
-/** RP1-287 year dropdowns from Master Data → Financial Year, latest first: value = code, label = name. */
-export async function yearOptions() {
+/**
+ * RP1-287 year dropdowns from Master Data → Financial Year, latest first: value = code, label = name. RP1-291:
+ * `estate` gives that estate's years; without it each code once (Open when any estate has it Open, current when it
+ * is the common default).
+ */
+export async function yearOptions(estate?: string) {
   const rows = await db.financialYear.findMany({
-    where: { deletedAt: null },
-    orderBy: { startDate: 'desc' },
+    where: { deletedAt: null, ...(estate ? { estate } : { estateRef: { deletedAt: null } }) },
+    orderBy: [{ code: 'desc' }, { estate: 'asc' }],
   });
-  return rows.map((r) => ({
+  const common = estate ? null : (await defaultYear())?.code;
+  const list = estate ? rows : rows.filter((r, i) => rows.findIndex((o) => o.code === r.code) === i);
+  return list.map((r) => ({
     value: r.code,
     label: r.name,
     startDate: isoDay(r.startDate),
     endDate: isoDay(r.endDate),
-    status: r.status,
-    isCurrent: r.isCurrent,
+    status: estate
+      ? r.status
+      : rows.some((o) => o.code === r.code && o.status === 'OPEN')
+        ? 'OPEN'
+        : 'CLOSED',
+    isCurrent: estate ? r.isCurrent : r.code === common,
   }));
 }
+
+/** RP1-291 the default year of a page: the estate's current year, else the code most estates have as current. */
+export const defaultYearFor = async (estate: unknown) =>
+  (await defaultYearOf(estate)) ?? (await budgetSettings()).defaultFinancialYear;
 
 export function defaultSettings(today = todayDhaka()) {
   return {
@@ -184,13 +205,16 @@ export type BudgetSettingsValues = ReturnType<typeof defaultSettings>;
 type Level = BudgetSettingsValues['approvalLevels'][number];
 type Numbering = BudgetSettingsValues['numbering'][number];
 
-/** The saved settings, or the defaults before the first save; the year always from the master's current year. */
+/**
+ * The saved settings, or the defaults before the first save; the year from the master (RP1-291: the code most
+ * estates have as current; a page with an estate uses `defaultYearFor`).
+ */
 export async function budgetSettings(): Promise<
   BudgetSettingsValues & { updatedAt: Date | null; updatedBy: string | null }
 > {
   const [row, current] = await Promise.all([
     db.budgetSettings.findUnique({ where: { id: BUDGET_SETTINGS_ID } }),
-    currentYear(),
+    defaultYear(),
   ]);
   const year = current
     ? { defaultFinancialYear: current.code, yearStartMonth: current.startDate.getUTCMonth() + 1 }
@@ -325,9 +349,9 @@ function check(v: z.infer<typeof schema>) {
   return fields;
 }
 
-/** The year columns follow the master's current year (or stay as saved when there is none yet). */
+/** The year columns follow the master's default year (or stay as saved when there is none yet). */
 async function yearColumns() {
-  const current = await currentYear();
+  const current = await defaultYear();
   if (current)
     return { defaultFinancialYear: current.code, yearStartMonth: current.startDate.getUTCMonth() + 1 };
   const s = await budgetSettings();
@@ -341,7 +365,7 @@ async function parse(body: unknown) {
   const year = await yearColumns();
   const sent = parsed.data.defaultFinancialYear;
   if (sent !== undefined && sent !== null && sent !== '' && sent !== year.defaultFinancialYear)
-    fields.defaultFinancialYear = `The default financial year is the current year in Master Data → Financial Year (now ${year.defaultFinancialYear}). Change it there.`;
+    fields.defaultFinancialYear = `Each estate's current year is set in Master Data → Financial Year (now mostly ${year.defaultFinancialYear}). Change it there.`;
   if (Object.keys(fields).length) throw new AppError('VALIDATION', VALIDATION, fields);
   // Keep the design's order of documents.
   const numbering = DOC_TYPES.map(
@@ -387,14 +411,15 @@ const write = defineCustomWrite({
   },
 });
 
-async function answer() {
+async function answer(estate?: string) {
   const s = await budgetSettings();
   const badges = await pendingBadges('budgetSettings', [BUDGET_SETTINGS_ID]);
   const user = s.updatedBy
     ? await db.user.findUnique({ where: { id: s.updatedBy }, select: { name: true } })
     : null;
   const year = Number(todayDhaka().slice(0, 4));
-  const current = await currentYear();
+  // RP1-291 `?estate=`: that estate's current year; otherwise the common default. `currentYears`: every estate's.
+  const current = estate ? await currentYear(estate) : await defaultYear();
   const { yearStartMonth: _month, ...shown } = s;
   return toJson({
     id: BUDGET_SETTINGS_ID,
@@ -411,6 +436,8 @@ async function answer() {
         }
       : null,
     financialYearRange: current ? rangeOf(current) : null,
+    ...(estate ? { estate, defaultFinancialYear: current?.code ?? null } : {}),
+    currentYears: await currentYears(),
     numbering: s.numbering.map((n) => ({
       ...n,
       label: DOC_TYPES.find((d) => d.docType === n.docType)?.label ?? n.docType,
@@ -426,10 +453,14 @@ async function answer() {
 
 export const budgetSettingsRouter = Router();
 
-budgetSettingsRouter.get('/filter-options', async (_req, res) => {
+budgetSettingsRouter.get('/filter-options', async (req, res) => {
   const numbered = <T extends object>(list: T[]) => list.map((o, i) => ({ id: i + 1, ...o }));
   res.json({
-    financialYears: numbered(await yearOptions()),
+    financialYears: numbered(
+      await yearOptions(
+        typeof req.query.estate === 'string' && req.query.estate ? req.query.estate : undefined,
+      ),
+    ),
     categories: numbered(CATEGORIES),
     budgetPeriods: numbered(PERIODS),
     currencies: numbered(CURRENCIES),
@@ -447,8 +478,10 @@ budgetSettingsRouter.get('/filter-options', async (_req, res) => {
   });
 });
 
-budgetSettingsRouter.get('/', async (_req, res) => {
-  res.json(await answer());
+budgetSettingsRouter.get('/', async (req, res) => {
+  res.json(
+    await answer(typeof req.query.estate === 'string' && req.query.estate ? req.query.estate : undefined),
+  );
 });
 
 budgetSettingsRouter.put('/', async (req, res) => {

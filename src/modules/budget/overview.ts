@@ -6,7 +6,7 @@ import { AppError } from '../../lib/errors.js';
 import { exportFormat, sendExport } from '../../lib/export.js';
 import { round2 } from './budgets.js';
 import { BUDGET_DEPARTMENTS, CATEGORY_LABELS, headOf, labelIn } from './heads.js';
-import { budgetSettings, fyLabel } from './settings.js';
+import { budgetSettings, defaultYearFor, fyLabel } from './settings.js';
 import { spending, spentOf } from './spending.js';
 import { statusLabel, workflowView } from './workflow.js';
 
@@ -34,7 +34,7 @@ async function build(query: Record<string, unknown>) {
       })
     : null;
   if (!estate) fields.estate = 'Select an estate.';
-  const fy = q('financialYear') || settings.defaultFinancialYear;
+  const fy = q('financialYear') || (estate ? await defaultYearFor(estate.id) : settings.defaultFinancialYear);
   if (!/^\d{4}-\d{4}$/.test(fy)) fields.financialYear = 'Select a financial year from the list.';
   const category = (q('category') || 'ALL').toUpperCase();
   if (!CATS.includes(category)) fields.category = 'Select a value from the list.';

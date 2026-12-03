@@ -12,7 +12,7 @@ import { todayDhaka } from '../weather/entries.js';
 import { attachmentProblems, round2 } from './budgets.js';
 import { changeHead, nextPosition } from './headChanges.js';
 import { BUDGET_DEPARTMENTS, BUDGET_HEADS, headOf, labelIn, subHeadOf } from './heads.js';
-import { budgetSettings, codeOf, fyLabel } from './settings.js';
+import { budgetSettings, codeOf, defaultYearFor, fyLabel } from './settings.js';
 import { spending, spentOf } from './spending.js';
 import { EDITABLE, STATUSES, registerWorkflowDoc, statusLabel, workflowView } from './workflow.js';
 import { yearProblem } from '../master/yearLookup.js';
@@ -245,8 +245,8 @@ export const budgetTransfersRouter = defineResource('/budget-transfers', {
   skipApproval: () => true,
   check: async (values, id, rows) => {
     const fields: Record<string, string> = {};
-    // RP1-287: the year must be an Open year of Master Data → Financial Year.
-    const yearIssue = await yearProblem(values.financialYear);
+    // RP1-287 / RP1-291: the year must be an Open year of the estate in Master Data → Financial Year.
+    const yearIssue = await yearProblem(values.estate, values.financialYear);
     if (yearIssue) fields.financialYear = yearIssue;
     if (id) {
       const before = await db.budgetTransfer.findFirst({
@@ -439,7 +439,7 @@ budgetTransferExtrasRouter.get('/next-code', async (req, res) => {
   const fy =
     typeof req.query.financialYear === 'string' && /^\d{4}-\d{4}$/.test(req.query.financialYear)
       ? req.query.financialYear
-      : (await budgetSettings()).defaultFinancialYear;
+      : await defaultYearFor(req.query.estate);
   res.json({ code: await nextCode(fy) });
 });
 
