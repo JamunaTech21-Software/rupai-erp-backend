@@ -231,7 +231,8 @@ budgetWorkflowRouter.post('/:docType/:id/submit', async (req, res) => {
       `This ${doc.label.toLowerCase()} is ${statusLabel(row.status)}: only a Draft or Returned one can be submitted.`,
     );
   const problem =
-    (await yearProblem(row.financialYear)) ?? (doc.canSubmit ? await doc.canSubmit(row) : undefined);
+    (await yearProblem(row.estate, row.financialYear)) ??
+    (doc.canSubmit ? await doc.canSubmit(row) : undefined);
   if (problem) throw new AppError('VALIDATION', problem, { submit: problem });
   const levels = (await budgetSettings()).approvalLevels
     .filter((l) => l.required)
@@ -263,7 +264,7 @@ export async function approveDoc(docType: string, id: string, comment: unknown, 
   const { doc, row } = await load(docType, id);
   const level = pendingLevel(doc, row);
   // RP1-287: a Closed year takes no approvals (reject and return still work).
-  const yearIssue = await yearProblem(row.financialYear);
+  const yearIssue = await yearProblem(row.estate, row.financialYear);
   if (yearIssue) throw new AppError('VALIDATION', yearIssue, { approve: yearIssue });
   const last = (row.currentStep ?? 0) + 1 >= levelsOf(row).length;
   await move(

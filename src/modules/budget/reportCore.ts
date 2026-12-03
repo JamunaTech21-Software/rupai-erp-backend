@@ -2,7 +2,7 @@ import { db } from '../../lib/db.js';
 import { AppError } from '../../lib/errors.js';
 import { round2 } from './budgets.js';
 import { BUDGET_DEPARTMENTS, OTHER_COST_CENTERS, headOf, labelIn } from './heads.js';
-import { budgetSettings, fyLabel } from './settings.js';
+import { budgetSettings, defaultYearFor, fyLabel } from './settings.js';
 import { monthsOf, rangeOf, yearByCode } from '../master/yearLookup.js';
 import { todayDhaka } from '../weather/entries.js';
 import { statusLabel } from './workflow.js';
@@ -44,9 +44,13 @@ export async function loadReport(query: Record<string, unknown>) {
       })
     : null;
   if (!estate) fields.estate = 'Select an estate.';
-  const fy = q('financialYear') || settings.defaultFinancialYear;
-  const year = await yearByCode(fy);
-  if (!year) fields.financialYear = 'Select a financial year from the list.';
+  // RP1-291: the estate's own year (its current one by default).
+  const fy = q('financialYear') || (estate ? await defaultYearFor(estate.id) : settings.defaultFinancialYear);
+  const year = estate ? await yearByCode(estate.id, fy) : null;
+  if (estate ? !year : !(await db.financialYear.count({ where: { code: fy, deletedAt: null } })))
+    fields.financialYear = estate
+      ? 'Select a financial year of this estate from the list.'
+      : 'Select a financial year from the list.';
   const department = q('department') === 'ALL' ? '' : q('department');
   if (department && !BUDGET_DEPARTMENTS.some((d) => d.value === department))
     fields.department = 'Select a value from the list.';
@@ -218,12 +222,11 @@ export const LEVEL_LABELS: Record<string, string> = {
  * whole year when today is outside it. A period the page sends is kept. */
 export async function withYtd(query: Record<string, unknown>) {
   if (query.from || query.to) return query;
-  const s = await budgetSettings();
   const fy =
     typeof query.financialYear === 'string' && query.financialYear
       ? query.financialYear
-      : s.defaultFinancialYear;
-  const year = await yearByCode(fy);
+      : await defaultYearFor(query.estate);
+  const year = await yearByCode(query.estate, fy);
   if (!year) return query;
   const { from, to } = rangeOf(year);
   const now = todayDhaka().slice(0, 7);

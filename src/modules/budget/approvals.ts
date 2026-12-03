@@ -7,7 +7,7 @@ import { currentUserId } from '../../lib/resource.js';
 import { describe } from '../files/service.js';
 import { round2 } from './budgets.js';
 import { BUDGET_DEPARTMENTS, CATEGORY_LABELS, headOf, labelIn } from './heads.js';
-import { budgetSettings, fyLabel } from './settings.js';
+import { defaultYearFor, fyLabel } from './settings.js';
 import { todayDhaka } from '../weather/entries.js';
 import { approveDoc, statusLabel, workflowView } from './workflow.js';
 
@@ -201,8 +201,8 @@ function readQuery(q: Record<string, unknown>) {
 
 export const budgetApprovalsRouter = Router();
 
-budgetApprovalsRouter.get('/filter-options', async (_req, res) => {
-  const s = await budgetSettings();
+budgetApprovalsRouter.get('/filter-options', async (req, res) => {
+  const s = { defaultFinancialYear: await defaultYearFor(req.query.estate) };
   res.json({
     tabs: numbered(TABS),
     requestTypes: numbered(REQUEST_TYPES),
@@ -214,8 +214,7 @@ budgetApprovalsRouter.get('/filter-options', async (_req, res) => {
 /** The page: `?tab=&type=&estate=&department=&financialYear=&search=&page=&perPage=`. */
 budgetApprovalsRouter.get('/', async (req, res) => {
   const q = readQuery(req.query);
-  const settings = await budgetSettings();
-  const fy = q.financialYear || settings.defaultFinancialYear;
+  const fy = q.financialYear || (await defaultYearFor(q.estate));
   const all = (await items({ estate: q.estate || undefined, financialYear: fy })).filter(
     (i) => (!q.type || i.requestType === q.type) && (!q.department || i.departments.includes(q.department)),
   );

@@ -21,7 +21,7 @@ import {
   subHeadOf,
 } from './heads.js';
 import { budgetSettings, codeOf, financialYearOf, fyLabel } from './settings.js';
-import { currentYear, rangeOf, yearOfDate } from '../master/yearLookup.js';
+import { currentYear, defaultYear, rangeOf, yearOfDate } from '../master/yearLookup.js';
 import { spending, spentOf } from './spending.js';
 import { statusLabel } from './workflow.js';
 
@@ -80,18 +80,18 @@ export interface ControlInput {
 /** The Budget Control answer for one entry: the numbers, the level and (when refused) the field and reason. */
 export async function budgetControl(input: ControlInput) {
   const s = await budgetSettings();
-  // RP1-287: the year whose start–end holds the date (Master Data → Financial Year); it must be Open.
-  const year = await yearOfDate(input.date);
+  // RP1-287 / RP1-291: the estate's year whose start–end holds the date (Master Data → Financial Year); Open.
+  const year = await yearOfDate(input.estate, input.date);
   const fy = year?.code ?? financialYearOf(input.date, s.yearStartMonth);
   const yearIssue = !year
     ? {
         field: 'expenseDate',
-        message: `No financial year contains ${input.date}. Add it in Master Data → Financial Year.`,
+        message: `No financial year of this estate contains ${input.date}. Add it in Master Data → Financial Year.`,
       }
     : year.status !== 'OPEN'
       ? {
           field: 'expenseDate',
-          message: `${year.name} (${year.code}) is Closed: expenses in it cannot be added or changed.`,
+          message: `${year.name} (${year.code}) is Closed for this estate: expenses in it cannot be added or changed.`,
         }
       : null;
   const budgets = await db.budget.findMany({
@@ -289,7 +289,7 @@ export const budgetExpensesRouter = defineResource('/budget-expenses', {
   onSave: async (values) => {
     const s = await budgetSettings();
     const date = isoDate(values.expenseDate);
-    const fy = (await yearOfDate(date))?.code ?? financialYearOf(date, s.yearStartMonth);
+    const fy = (await yearOfDate(values.estate, date))?.code ?? financialYearOf(date, s.yearStartMonth);
     const c = await budgetControl({
       estate: String(values.estate),
       date: isoDate(values.expenseDate),
@@ -461,13 +461,15 @@ const markPaid = defineCustomWrite({
 
 export const budgetExpenseExtrasRouter = Router();
 
-budgetExpenseExtrasRouter.get('/filter-options', async (_req, res) => {
-  const [s, current] = await Promise.all([budgetSettings(), currentYear()]);
+budgetExpenseExtrasRouter.get('/filter-options', async (req, res) => {
+  // RP1-291 `?estate=`: that estate's current year; otherwise the common default.
+  const estate = typeof req.query.estate === 'string' && req.query.estate ? req.query.estate : '';
+  const [s, current] = await Promise.all([budgetSettings(), estate ? currentYear(estate) : defaultYear()]);
   res.json({
     types: numbered(TYPES),
     statuses: numbered(Object.entries(STATUS_LABELS).map(([value, label]) => ({ value, label }))),
     departments: numbered(BUDGET_DEPARTMENTS),
-    defaultFinancialYear: s.defaultFinancialYear,
+    defaultFinancialYear: current?.code ?? s.defaultFinancialYear,
     financialYearRange: current ? rangeOf(current) : null,
     budgetControl: {
       enforceBudgetLimit: s.enforceBudgetLimit,
@@ -488,7 +490,9 @@ budgetExpenseExtrasRouter.get('/next-code', async (req, res) => {
       ? req.query.date
       : todayDhaka();
   res.json({
-    code: await nextCode((await yearOfDate(date))?.code ?? financialYearOf(date, s.yearStartMonth)),
+    code: await nextCode(
+      (await yearOfDate(req.query.estate, date))?.code ?? financialYearOf(date, s.yearStartMonth),
+    ),
   });
 });
 

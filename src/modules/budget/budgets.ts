@@ -23,7 +23,14 @@ import {
   headOf,
   labelIn,
 } from './heads.js';
-import { ALLOCATION_METHODS, budgetSettings, codeOf, fyLabel, yearOptions } from './settings.js';
+import {
+  ALLOCATION_METHODS,
+  budgetSettings,
+  codeOf,
+  defaultYearFor,
+  fyLabel,
+  yearOptions,
+} from './settings.js';
 import { yearProblem } from '../master/yearLookup.js';
 import { EDITABLE, STATUSES, registerWorkflowDoc, statusLabel, workflowView } from './workflow.js';
 
@@ -224,8 +231,8 @@ export const budgetsRouter = defineResource('/budgets', {
         fields.status = `This budget is ${statusLabel(before.status)}: only a Draft or Returned budget can be edited.`;
     }
     const fy = String(values.financialYear);
-    // RP1-287: a year of Master Data → Financial Year that is Open.
-    const yearIssue = await yearProblem(fy);
+    // RP1-287 / RP1-291: a year of the estate in Master Data → Financial Year that is Open.
+    const yearIssue = await yearProblem(values.estate, fy);
     if (yearIssue) fields.financialYear = yearIssue;
     else {
       const other = await db.budget.findFirst({
@@ -353,14 +360,16 @@ registerWorkflowDoc({
 export const budgetExtrasRouter = Router();
 const numbered = <T extends object>(l: T[]) => l.map((o, i) => ({ id: i + 1, ...o }));
 
-budgetExtrasRouter.get('/filter-options', async (_req, res) => {
+budgetExtrasRouter.get('/filter-options', async (req, res) => {
   const s = await budgetSettings();
-  // RP1-287 from Master Data → Financial Year: forms offer the Open years, filters all of them.
-  const years = await yearOptions();
+  // RP1-287 from Master Data → Financial Year: forms offer the Open years, filters all of them. RP1-291
+  // `?estate=`: that estate's years and current year.
+  const estate = typeof req.query.estate === 'string' && req.query.estate ? req.query.estate : undefined;
+  const years = await yearOptions(estate);
   res.json({
     financialYears: numbered(years),
     openFinancialYears: numbered(years.filter((y) => y.status === 'OPEN')),
-    defaultFinancialYear: s.defaultFinancialYear,
+    defaultFinancialYear: await defaultYearFor(estate),
     budgetTypes: numbered(BUDGET_TYPES),
     categories: numbered(BUDGET_CATEGORIES),
     statuses: numbered(STATUSES),
@@ -377,7 +386,7 @@ budgetExtrasRouter.get('/next-code', async (req, res) => {
   const fy =
     typeof req.query.financialYear === 'string' && /^\d{4}-\d{4}$/.test(req.query.financialYear)
       ? req.query.financialYear
-      : (await budgetSettings()).defaultFinancialYear;
+      : await defaultYearFor(req.query.estate);
   res.json({ budgetCode: await nextBudgetCode(fy) });
 });
 
