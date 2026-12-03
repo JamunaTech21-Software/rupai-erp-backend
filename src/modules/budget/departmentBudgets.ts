@@ -195,13 +195,18 @@ export const departmentBudgetsRouter = defineResource('/department-budgets', {
     }
     const annual = await db.budget.findFirst({
       where: { id: String(values.budget), deletedAt: null },
-      include: { lines: { select: { department: true } } },
+      include: { lines: { select: { department: true, category: true, head: true } } },
     });
+    // RP1-283 only what the annual budget planned: department, then category and line heads of that department.
+    const planned = (annual?.lines ?? []).filter((l) => l.department === values.department);
+    const departmentLabel = labelIn(BUDGET_DEPARTMENTS, values.department);
     if (!annual) fields.budget = 'Select an annual budget.';
     else if (annual.status !== 'APPROVED')
       fields.budget = `${annual.budgetCode} is ${statusLabel(annual.status)}: pick an Approved annual budget.`;
-    else if (!annual.lines.some((l) => l.department === values.department))
-      fields.department = `${labelIn(BUDGET_DEPARTMENTS, values.department)} has no budget in ${annual.budgetCode}.`;
+    else if (!planned.length)
+      fields.department = `Nothing is planned for this department in ${annual.budgetCode}. Pick a planned department.`;
+    else if (!planned.some((l) => l.category === values.category))
+      fields.category = `${departmentLabel} has no ${String(values.category)} planned in ${annual.budgetCode}.`;
     if (annual && typeof values.costCenter === 'string' && !OTHERS.includes(values.costCenter)) {
       const division = await db.division.findFirst({
         where: { id: values.costCenter, estate: annual.estate, deletedAt: null },
@@ -216,6 +221,14 @@ export const departmentBudgetsRouter = defineResource('/department-budgets', {
       if (head && head.category !== values.category)
         fields[`lines.${i}.head`] =
           `${head.label} is ${head.category}; this budget is ${String(values.category)}.`;
+      else if (
+        head &&
+        annual?.status === 'APPROVED' &&
+        planned.length &&
+        !planned.some((p) => p.head === l.head)
+      )
+        fields[`lines.${i}.head`] =
+          `This head is not planned for ${departmentLabel} in ${annual.budgetCode}.`;
       if (l.subHead !== null && l.subHead !== undefined && !subHeadOf(l.head, l.subHead))
         fields[`lines.${i}.subHead`] = 'Select a sub head of this budget head.';
       const sum = ((l.monthPercents ?? []) as number[]).reduce((s, p) => s + p, 0);
