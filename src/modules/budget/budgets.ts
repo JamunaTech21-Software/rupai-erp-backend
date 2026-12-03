@@ -23,7 +23,8 @@ import {
   headOf,
   labelIn,
 } from './heads.js';
-import { ALLOCATION_METHODS, budgetSettings, codeOf, fyLabel } from './settings.js';
+import { ALLOCATION_METHODS, budgetSettings, codeOf, fyLabel, yearOptions } from './settings.js';
+import { yearProblem } from '../master/yearLookup.js';
 import { EDITABLE, STATUSES, registerWorkflowDoc, statusLabel, workflowView } from './workflow.js';
 
 /**
@@ -223,8 +224,9 @@ export const budgetsRouter = defineResource('/budgets', {
         fields.status = `This budget is ${statusLabel(before.status)}: only a Draft or Returned budget can be edited.`;
     }
     const fy = String(values.financialYear);
-    if (Number(fy.slice(5)) !== Number(fy.slice(0, 4)) + 1)
-      fields.financialYear = 'Select a financial year from the list.';
+    // RP1-287: a year of Master Data → Financial Year that is Open.
+    const yearIssue = await yearProblem(fy);
+    if (yearIssue) fields.financialYear = yearIssue;
     else {
       const other = await db.budget.findFirst({
         where: {
@@ -353,13 +355,11 @@ const numbered = <T extends object>(l: T[]) => l.map((o, i) => ({ id: i + 1, ...
 
 budgetExtrasRouter.get('/filter-options', async (_req, res) => {
   const s = await budgetSettings();
-  const current = Number(s.defaultFinancialYear.slice(0, 4));
+  // RP1-287 from Master Data → Financial Year: forms offer the Open years, filters all of them.
+  const years = await yearOptions();
   res.json({
-    financialYears: numbered(
-      [-2, -1, 0, 1, 2]
-        .map((d) => `${current + d}-${current + d + 1}`)
-        .map((fy) => ({ value: fy, label: fyLabel(fy) })),
-    ),
+    financialYears: numbered(years),
+    openFinancialYears: numbered(years.filter((y) => y.status === 'OPEN')),
     defaultFinancialYear: s.defaultFinancialYear,
     budgetTypes: numbered(BUDGET_TYPES),
     categories: numbered(BUDGET_CATEGORIES),

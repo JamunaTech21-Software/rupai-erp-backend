@@ -50,7 +50,7 @@ async function build(query: Record<string, unknown>) {
   const method = methodIn || s.forecastMethod;
   const all = r.allMonths;
   const first = all[0] as Month;
-  const last = all[11] as Month;
+  const last = all[all.length - 1] as Month;
 
   // Last actual month: `asOf`, else the last full month (clamped to the year).
   let asOf = q('asOf');

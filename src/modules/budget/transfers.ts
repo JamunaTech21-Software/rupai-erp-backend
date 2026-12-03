@@ -15,6 +15,7 @@ import { BUDGET_DEPARTMENTS, BUDGET_HEADS, headOf, labelIn, subHeadOf } from './
 import { budgetSettings, codeOf, fyLabel } from './settings.js';
 import { spending, spentOf } from './spending.js';
 import { EDITABLE, STATUSES, registerWorkflowDoc, statusLabel, workflowView } from './workflow.js';
+import { yearProblem } from '../master/yearLookup.js';
 
 /**
  * RP1-261 B.9 Budget Transfer (`/budget-transfer`, `images/7.jpeg`): `/budget-transfers`. Moves budget between
@@ -244,6 +245,9 @@ export const budgetTransfersRouter = defineResource('/budget-transfers', {
   skipApproval: () => true,
   check: async (values, id, rows) => {
     const fields: Record<string, string> = {};
+    // RP1-287: the year must be an Open year of Master Data → Financial Year.
+    const yearIssue = await yearProblem(values.financialYear);
+    if (yearIssue) fields.financialYear = yearIssue;
     if (id) {
       const before = await db.budgetTransfer.findFirst({
         where: { id, deletedAt: null },
