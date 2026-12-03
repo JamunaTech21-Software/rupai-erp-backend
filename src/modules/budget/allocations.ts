@@ -17,6 +17,7 @@ import { MONTH_SHORT, cellValue, labelLines, methodPercents, norm, round2 } from
 import { BUDGET_DEPARTMENTS, OTHER_COST_CENTERS, headOf, labelIn } from './heads.js';
 import { ALLOCATION_METHODS, budgetSettings, codeOf, fyLabel } from './settings.js';
 import { EDITABLE, STATUSES, registerWorkflowDoc, statusLabel, workflowView } from './workflow.js';
+import { budgetYearProblem } from '../master/yearLookup.js';
 
 /**
  * RP1-252 B.6 Monthly Allocation (`/budget-monthly-allocation`, `images/11.jpeg`).
@@ -361,6 +362,9 @@ export const budgetAllocationsRouter = defineResource('/budget-allocations', {
   skipApproval: () => true,
   check: async (values, id, rows) => {
     const fields: Record<string, string> = {};
+    // RP1-287: the year must be an Open year of Master Data → Financial Year.
+    const yearIssue = await budgetYearProblem(values.budget);
+    if (yearIssue) fields.financialYear = yearIssue;
     if (id) {
       const before = await db.budgetAllocation.findFirst({
         where: { id, deletedAt: null },

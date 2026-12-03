@@ -48,6 +48,7 @@ import {
   regulatoryAuthoritiesRouter,
   regulatoryAuthorityExtrasRouter,
 } from './modules/master/regulatoryAuthorities.js';
+import { financialYearExtrasRouter, financialYearsRouter } from './modules/master/financialYears.js';
 import { seasonExtrasRouter, seasonsRouter } from './modules/master/seasons.js';
 import { teaGradeExtrasRouter, teaGradesRouter } from './modules/master/teaGrades.js';
 import { teaWarehouseExtrasRouter, teaWarehousesRouter } from './modules/master/teaWarehouses.js';
@@ -109,6 +110,7 @@ api.use('/contractors', contractorExtrasRouter, contractorsRouter);
 
 // RP1-K Master Data
 api.use('/seasons', seasonExtrasRouter, seasonsRouter);
+api.use('/financial-years', financialYearExtrasRouter, financialYearsRouter);
 api.use('/tea-grades', teaGradeExtrasRouter, teaGradesRouter);
 api.use('/tea-warehouses', teaWarehouseExtrasRouter, teaWarehousesRouter);
 api.use('/associations', associationExtrasRouter, associationsRouter);

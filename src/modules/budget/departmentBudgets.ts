@@ -34,6 +34,7 @@ import {
 } from './heads.js';
 import { ALLOCATION_METHODS, budgetSettings, codeOf, fyLabel } from './settings.js';
 import { EDITABLE, STATUSES, registerWorkflowDoc, statusLabel, workflowView } from './workflow.js';
+import { budgetYearProblem } from '../master/yearLookup.js';
 
 /**
  * RP1-246 B.4 Budget Entry (`/budget-entry`, `images/12.jpeg`), also the record of B.5 Add Department Budget
@@ -185,6 +186,9 @@ export const departmentBudgetsRouter = defineResource('/department-budgets', {
   skipApproval: () => true,
   check: async (values, id, rows) => {
     const fields: Record<string, string> = {};
+    // RP1-287: the year must be an Open year of Master Data → Financial Year.
+    const yearIssue = await budgetYearProblem(values.budget);
+    if (yearIssue) fields.financialYear = yearIssue;
     if (id) {
       const before = await db.departmentBudget.findFirst({
         where: { id, deletedAt: null },

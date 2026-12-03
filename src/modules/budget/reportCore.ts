@@ -2,7 +2,8 @@ import { db } from '../../lib/db.js';
 import { AppError } from '../../lib/errors.js';
 import { round2 } from './budgets.js';
 import { BUDGET_DEPARTMENTS, OTHER_COST_CENTERS, headOf, labelIn } from './heads.js';
-import { budgetSettings, financialYearRange, fyLabel } from './settings.js';
+import { budgetSettings, fyLabel } from './settings.js';
+import { monthsOf, rangeOf, yearByCode } from '../master/yearLookup.js';
 import { todayDhaka } from '../weather/entries.js';
 import { statusLabel } from './workflow.js';
 
@@ -13,9 +14,10 @@ import { statusLabel } from './workflow.js';
  * Budget = the estate's Approved annual budget for the year, months of the period (`monthAmounts`); Actual and
  * Commitment = Expense Entry rows dated in the period. Utilization = (actual + commitment when Settings "Include
  * commitment" is on) / budget; Remaining = budget - actual - commitment.
+ * RP1-287: the year and its months come from Master Data → Financial Year (start to end date); a budget line's
+ * 12-month split fills the first 12 months.
  */
 const VALIDATION = 'Please correct the highlighted fields.';
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 export const pct = (a: number, b: number) => (b ? round2((a / b) * 100) : 0);
 export const sum = (l: number[]) => round2(l.reduce((s, v) => s + v, 0));
 
@@ -43,14 +45,15 @@ export async function loadReport(query: Record<string, unknown>) {
     : null;
   if (!estate) fields.estate = 'Select an estate.';
   const fy = q('financialYear') || settings.defaultFinancialYear;
-  if (!/^\d{4}-\d{4}$/.test(fy)) fields.financialYear = 'Select a financial year from the list.';
+  const year = await yearByCode(fy);
+  if (!year) fields.financialYear = 'Select a financial year from the list.';
   const department = q('department') === 'ALL' ? '' : q('department');
   if (department && !BUDGET_DEPARTMENTS.some((d) => d.value === department))
     fields.department = 'Select a value from the list.';
   const division = q('division') === 'ALL' ? '' : q('division');
   const category = (q('category') || 'ALL').toUpperCase();
   if (!['ALL', 'OPEX', 'CAPEX'].includes(category)) fields.category = 'Select a value from the list.';
-  if (Object.keys(fields).length || !estate) throw new AppError('VALIDATION', VALIDATION, fields);
+  if (Object.keys(fields).length || !estate || !year) throw new AppError('VALIDATION', VALIDATION, fields);
   if (division && !OTHER_COST_CENTERS.some((o) => o.value === division)) {
     const d = await db.division.findFirst({
       where: { id: division, estate: estate.id, deletedAt: null },
@@ -58,13 +61,10 @@ export async function loadReport(query: Record<string, unknown>) {
     });
     if (!d) throw new AppError('VALIDATION', VALIDATION, { division: 'Select a division of this estate.' });
   }
-  const range = financialYearRange(fy, settings.yearStartMonth);
-  const all: Month[] = Array.from({ length: 12 }, (_, i) => {
-    const d = new Date(Date.UTC(Number(range.from.slice(0, 4)), Number(range.from.slice(5, 7)) - 1 + i, 1));
-    return { key: d.toISOString().slice(0, 7), label: MONTHS[d.getUTCMonth()] as string, index: i };
-  });
+  const all: Month[] = monthsOf(year).map(({ key, label, index }) => ({ key, label, index }));
+  const lastMonth = all[all.length - 1] as Month;
   const from = q('from') || (all[0] as Month).key;
-  const to = q('to') || (all[11] as Month).key;
+  const to = q('to') || lastMonth.key;
   const months = all.filter((m) => m.key >= from && m.key <= to);
   if (
     !/^\d{4}-\d{2}$/.test(from) ||
@@ -75,7 +75,7 @@ export async function loadReport(query: Record<string, unknown>) {
     !all.some((m) => m.key === to)
   )
     throw new AppError('VALIDATION', VALIDATION, {
-      period: `Pick months inside ${fyLabel(fy)} (from ${(all[0] as Month).key} to ${(all[11] as Month).key}).`,
+      period: `Pick months inside ${fyLabel(fy)} (from ${(all[0] as Month).key} to ${lastMonth.key}).`,
     });
 
   const budgets = await db.budget.findMany({
@@ -223,8 +223,9 @@ export async function withYtd(query: Record<string, unknown>) {
     typeof query.financialYear === 'string' && query.financialYear
       ? query.financialYear
       : s.defaultFinancialYear;
-  if (!/^\d{4}-\d{4}$/.test(fy)) return query;
-  const { from, to } = financialYearRange(fy, s.yearStartMonth);
+  const year = await yearByCode(fy);
+  if (!year) return query;
+  const { from, to } = rangeOf(year);
   const now = todayDhaka().slice(0, 7);
   return now >= from.slice(0, 7) && now <= to.slice(0, 7)
     ? { ...query, from: from.slice(0, 7), to: now }

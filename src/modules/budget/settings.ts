@@ -11,6 +11,7 @@ import { toJson } from '../../lib/serialize.js';
 import { sameFields } from '../../lib/unchanged.js';
 import { z } from '../../lib/validation.js';
 import { zodFields } from '../../middleware/error-handler.js';
+import { currentYear, isoDay, rangeOf } from '../master/yearLookup.js';
 import { todayDhaka } from '../weather/entries.js';
 
 /**
@@ -18,6 +19,8 @@ import { todayDhaka } from '../weather/entries.js';
  * page. Saving (and Reset to Default) goes through approval, module `budget`. Other budget stories read it with
  * `budgetSettings()`: the year start sets the financial year, Budget Control applies to Expense Entry, the
  * Approval Workflow levels drive the budget workflow, thresholds colour utilization, Numbering makes the codes.
+ * RP1-287: the Default Financial Year is the current year of Master Data → Financial Year (read only here) and
+ * Year Start Month is gone from the page; both columns stay in step with the master.
  * Integration toggles are saved only: nothing to connect to yet (decision 2026-11-26).
  */
 export const BUDGET_SETTINGS_ID = 'BUDGETSETTINGS000000000000';
@@ -111,14 +114,23 @@ export function financialYearOf(date: string, startMonth: number) {
   const first = Number(date.slice(5, 7)) >= startMonth ? y : y - 1;
   return `${first}-${first + 1}`;
 }
-/** First and last day of a financial year: with a January start "2026-2027" is Jan 2026 – Dec 2026 (the design). */
-export function financialYearRange(fy: string, startMonth: number) {
-  const first = Number(fy.slice(0, 4));
-  const from = new Date(Date.UTC(first, startMonth - 1, 1));
-  const to = new Date(Date.UTC(first + 1, startMonth - 1, 0));
-  return { from: from.toISOString().slice(0, 10), to: to.toISOString().slice(0, 10) };
-}
 export const fyLabel = (fy: string) => fy.replace('-', '–');
+
+/** RP1-287 year dropdowns from Master Data → Financial Year, latest first: value = code, label = name. */
+export async function yearOptions() {
+  const rows = await db.financialYear.findMany({
+    where: { deletedAt: null },
+    orderBy: { startDate: 'desc' },
+  });
+  return rows.map((r) => ({
+    value: r.code,
+    label: r.name,
+    startDate: isoDay(r.startDate),
+    endDate: isoDay(r.endDate),
+    status: r.status,
+    isCurrent: r.isCurrent,
+  }));
+}
 
 export function defaultSettings(today = todayDhaka()) {
   return {
@@ -172,15 +184,22 @@ export type BudgetSettingsValues = ReturnType<typeof defaultSettings>;
 type Level = BudgetSettingsValues['approvalLevels'][number];
 type Numbering = BudgetSettingsValues['numbering'][number];
 
-/** The saved settings, or the defaults before the first save. */
+/** The saved settings, or the defaults before the first save; the year always from the master's current year. */
 export async function budgetSettings(): Promise<
   BudgetSettingsValues & { updatedAt: Date | null; updatedBy: string | null }
 > {
-  const row = await db.budgetSettings.findUnique({ where: { id: BUDGET_SETTINGS_ID } });
-  if (!row) return { ...defaultSettings(), updatedAt: null, updatedBy: null };
+  const [row, current] = await Promise.all([
+    db.budgetSettings.findUnique({ where: { id: BUDGET_SETTINGS_ID } }),
+    currentYear(),
+  ]);
+  const year = current
+    ? { defaultFinancialYear: current.code, yearStartMonth: current.startDate.getUTCMonth() + 1 }
+    : {};
+  if (!row) return { ...defaultSettings(), ...year, updatedAt: null, updatedBy: null };
   const { id: _id, ...rest } = row;
   return {
     ...rest,
+    ...year,
     overspendingLimit: Number(row.overspendingLimit),
     approvalLevels: row.approvalLevels as Level[],
     alertNotifications: row.alertNotifications as BudgetSettingsValues['alertNotifications'],
@@ -210,12 +229,14 @@ const percent = (min: number, max: number) =>
 const values = (list: readonly { value: string }[]) => list.map((o) => o.value);
 
 const schema = z.object({
-  defaultFinancialYear: text(9).regex(/^\d{4}-\d{4}$/, 'Select a financial year from the list.'),
+  // RP1-287: set in Master Data → Financial Year; sent back unchanged is fine, a different year is refused.
+  defaultFinancialYear: z.unknown().optional(),
   defaultCategory: oneOf(values(CATEGORIES)),
   budgetPeriod: oneOf(values(PERIODS)),
   currency: oneOf(values(CURRENCIES)),
   decimalPlaces: intIn(DECIMALS),
-  yearStartMonth: int().refine((v) => v >= 1 && v <= 12, 'Select a month from the list.'),
+  // RP1-287: removed from the page; ignored when sent.
+  yearStartMonth: z.unknown().optional(),
   enforceBudgetLimit: toggle(),
   includeCommitment: toggle(),
   requireBudgetCheck: toggle(),
@@ -284,8 +305,6 @@ const schema = z.object({
 
 function check(v: z.infer<typeof schema>) {
   const fields: Record<string, string> = {};
-  const [a, b] = [Number(v.defaultFinancialYear.slice(0, 4)), Number(v.defaultFinancialYear.slice(5))];
-  if (b !== a + 1) fields.defaultFinancialYear = 'Select a financial year from the list.';
   if (v.warningThreshold >= v.criticalThreshold)
     fields.warningThreshold = 'The warning threshold must be below the critical threshold.';
   if (v.criticalThreshold > v.overBudgetThreshold)
@@ -306,16 +325,29 @@ function check(v: z.infer<typeof schema>) {
   return fields;
 }
 
-function parse(body: unknown) {
+/** The year columns follow the master's current year (or stay as saved when there is none yet). */
+async function yearColumns() {
+  const current = await currentYear();
+  if (current)
+    return { defaultFinancialYear: current.code, yearStartMonth: current.startDate.getUTCMonth() + 1 };
+  const s = await budgetSettings();
+  return { defaultFinancialYear: s.defaultFinancialYear, yearStartMonth: s.yearStartMonth };
+}
+
+async function parse(body: unknown) {
   const parsed = schema.safeParse(body ?? {});
   if (!parsed.success) throw new AppError('VALIDATION', VALIDATION, zodFields(parsed.error));
   const fields = check(parsed.data);
+  const year = await yearColumns();
+  const sent = parsed.data.defaultFinancialYear;
+  if (sent !== undefined && sent !== null && sent !== '' && sent !== year.defaultFinancialYear)
+    fields.defaultFinancialYear = `The default financial year is the current year in Master Data → Financial Year (now ${year.defaultFinancialYear}). Change it there.`;
   if (Object.keys(fields).length) throw new AppError('VALIDATION', VALIDATION, fields);
   // Keep the design's order of documents.
   const numbering = DOC_TYPES.map(
     (d) => parsed.data.numbering.find((n) => n.docType === d.docType) as Numbering,
   );
-  return { ...parsed.data, numbering };
+  return { ...parsed.data, ...year, numbering };
 }
 
 const write = defineCustomWrite({
@@ -325,7 +357,7 @@ const write = defineCustomWrite({
   page: 'Budget Settings',
   plan: async ({ body }) => {
     const reset = (body as { reset?: boolean } | null)?.reset === true;
-    const values = reset ? defaultSettings() : parse(body);
+    const values = reset ? { ...defaultSettings(), ...(await yearColumns()) } : await parse(body);
     const before = await db.budgetSettings.findUnique({ where: { id: BUDGET_SETTINGS_ID } });
     const oldData = before ? toJson({ ...before, updatedAt: undefined, updatedBy: undefined }) : null;
     const compare = before ? { ...before, overspendingLimit: Number(before.overspendingLimit) } : null;
@@ -362,10 +394,23 @@ async function answer() {
     ? await db.user.findUnique({ where: { id: s.updatedBy }, select: { name: true } })
     : null;
   const year = Number(todayDhaka().slice(0, 4));
+  const current = await currentYear();
+  const { yearStartMonth: _month, ...shown } = s;
   return toJson({
     id: BUDGET_SETTINGS_ID,
-    ...s,
-    financialYearRange: financialYearRange(s.defaultFinancialYear, s.yearStartMonth),
+    ...shown,
+    // RP1-287: read only, from Master Data → Financial Year.
+    defaultFinancialYearReadOnly: true,
+    financialYear: current
+      ? {
+          code: current.code,
+          name: current.name,
+          startDate: isoDay(current.startDate),
+          endDate: isoDay(current.endDate),
+          status: current.status,
+        }
+      : null,
+    financialYearRange: current ? rangeOf(current) : null,
     numbering: s.numbering.map((n) => ({
       ...n,
       label: DOC_TYPES.find((d) => d.docType === n.docType)?.label ?? n.docType,
@@ -381,13 +426,10 @@ async function answer() {
 
 export const budgetSettingsRouter = Router();
 
-budgetSettingsRouter.get('/filter-options', (_req, res) => {
+budgetSettingsRouter.get('/filter-options', async (_req, res) => {
   const numbered = <T extends object>(list: T[]) => list.map((o, i) => ({ id: i + 1, ...o }));
-  const today = todayDhaka();
-  const current = Number(financialYearOf(today, 1).slice(0, 4));
-  const years = [-2, -1, 0, 1, 2].map((d) => `${current + d}-${current + d + 1}`);
   res.json({
-    financialYears: numbered(years.map((fy) => ({ value: fy, label: fyLabel(fy) }))),
+    financialYears: numbered(await yearOptions()),
     categories: numbered(CATEGORIES),
     budgetPeriods: numbered(PERIODS),
     currencies: numbered(CURRENCIES),

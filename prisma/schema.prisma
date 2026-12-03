@@ -1385,6 +1385,37 @@ model Season {
   @@map("seasons")
 }
 
+/// RP1-286 Financial Year (Master Data, no design: decision 2026-12-03). `code` is the YYYY-YYYY value budgets and
+/// expenses store; custom start and end dates; OPEN or CLOSED; exactly one current year (Budget Settings follows
+/// it). Code unique in the table (deleted rows too) so the budget tables can link to it (RP1-287).
+model FinancialYear {
+  id        String    @id @db.Char(26)
+  code      String    @unique @db.VarChar(9)
+  name      String    @db.VarChar(60)
+  startDate DateTime  @map("start_date") @db.Date
+  endDate   DateTime  @map("end_date") @db.Date
+  /// OPEN | CLOSED
+  status    String    @default("OPEN") @db.VarChar(10)
+  isCurrent Boolean   @default(false) @map("is_current")
+  remarks   String?   @db.Text
+  createdAt DateTime  @default(now()) @map("created_at")
+  createdBy String    @map("created_by") @db.Char(26)
+  updatedAt DateTime  @updatedAt @map("updated_at")
+  updatedBy String    @map("updated_by") @db.Char(26)
+  deletedAt DateTime? @map("deleted_at")
+  deletedBy String?   @map("deleted_by") @db.Char(26)
+
+  budgets           Budget[]
+  departmentBudgets DepartmentBudget[]
+  budgetAllocations BudgetAllocation[]
+  budgetExpenses    BudgetExpense[]
+  budgetRevisions   BudgetRevision[]
+  budgetTransfers   BudgetTransfer[]
+
+  @@index([deletedAt, startDate])
+  @@map("financial_years")
+}
+
 /// RP1-102 K.4 Tea Warehouse (Master Data): Add New Warehouse form and Warehouse Summary, `TeaWarehouse.jsx`. The
 /// Warehouse List is added to the prototype so records can be edited and deleted. The code is unique among
 /// warehouses that are not deleted. RP1-211 P.7: no Warehouse Type.
@@ -2138,33 +2169,35 @@ model BudgetSettings {
 /// REJECTED, moved only by the budget workflow (`/budget-workflow`), never by the form. Draft and Returned can be
 /// edited and deleted. Prepared By = createdBy.
 model Budget {
-  id              String    @id @db.Char(26)
-  budgetCode      String    @map("budget_code") @db.VarChar(30)
-  budgetName      String    @map("budget_name") @db.VarChar(150)
+  id               String        @id @db.Char(26)
+  budgetCode       String        @map("budget_code") @db.VarChar(30)
+  budgetName       String        @map("budget_name") @db.VarChar(150)
   /// "2026-2027"
-  financialYear   String    @map("financial_year") @db.VarChar(9)
-  estate          String    @map("estate_id") @db.Char(26)
+  financialYear    String        @map("financial_year") @db.VarChar(9)
+  /// RP1-287 the year in Master Data → Financial Year.
+  financialYearRef FinancialYear @relation(fields: [financialYear], references: [code], onDelete: Restrict, onUpdate: Restrict)
+  estate           String        @map("estate_id") @db.Char(26)
   /// ANNUAL
-  budgetType      String    @map("budget_type") @db.VarChar(10)
+  budgetType       String        @map("budget_type") @db.VarChar(10)
   /// OPEX | CAPEX | BOTH
-  category        String    @db.VarChar(5)
-  preparationDate DateTime  @map("preparation_date") @db.Date
-  remarks         String?   @db.Text
+  category         String        @db.VarChar(5)
+  preparationDate  DateTime      @map("preparation_date") @db.Date
+  remarks          String?       @db.Text
   /// Stored file ids (PDF, XLSX, JPG, PNG).
-  attachments     Json
-  status          String    @default("DRAFT") @db.VarChar(10)
+  attachments      Json
+  status           String        @default("DRAFT") @db.VarChar(10)
   /// The Required approval levels at submit time: [{ key, name, role }].
-  workflowLevels  Json?     @map("workflow_levels")
+  workflowLevels   Json?         @map("workflow_levels")
   /// Index into workflowLevels of the level waiting to act (PENDING only).
-  currentStep     Int?      @map("current_step")
-  submittedAt     DateTime? @map("submitted_at")
-  decidedAt       DateTime? @map("decided_at")
-  createdAt       DateTime  @default(now()) @map("created_at")
-  createdBy       String    @map("created_by") @db.Char(26)
-  updatedAt       DateTime  @updatedAt @map("updated_at")
-  updatedBy       String    @map("updated_by") @db.Char(26)
-  deletedAt       DateTime? @map("deleted_at")
-  deletedBy       String?   @map("deleted_by") @db.Char(26)
+  currentStep      Int?          @map("current_step")
+  submittedAt      DateTime?     @map("submitted_at")
+  decidedAt        DateTime?     @map("decided_at")
+  createdAt        DateTime      @default(now()) @map("created_at")
+  createdBy        String        @map("created_by") @db.Char(26)
+  updatedAt        DateTime      @updatedAt @map("updated_at")
+  updatedBy        String        @map("updated_by") @db.Char(26)
+  deletedAt        DateTime?     @map("deleted_at")
+  deletedBy        String?       @map("deleted_by") @db.Char(26)
 
   estateRef         Estate             @relation(fields: [estate], references: [id])
   lines             BudgetLine[]
@@ -2228,33 +2261,35 @@ model BudgetWorkflowLog {
 /// budget; a department budget over the limit can be saved as Draft but not submitted. Same workflow columns and
 /// statuses as Budget.
 model DepartmentBudget {
-  id             String    @id @db.Char(26)
-  code           String    @db.VarChar(30)
-  budgetName     String    @map("budget_name") @db.VarChar(150)
-  budget         String    @map("budget_id") @db.Char(26)
-  financialYear  String    @map("financial_year") @db.VarChar(9)
-  estate         String    @map("estate_id") @db.Char(26)
-  budgetType     String    @map("budget_type") @db.VarChar(10)
-  department     String    @db.VarChar(30)
+  id               String        @id @db.Char(26)
+  code             String        @db.VarChar(30)
+  budgetName       String        @map("budget_name") @db.VarChar(150)
+  budget           String        @map("budget_id") @db.Char(26)
+  financialYear    String        @map("financial_year") @db.VarChar(9)
+  /// RP1-287 the year in Master Data → Financial Year.
+  financialYearRef FinancialYear @relation(fields: [financialYear], references: [code], onDelete: Restrict, onUpdate: Restrict)
+  estate           String        @map("estate_id") @db.Char(26)
+  budgetType       String        @map("budget_type") @db.VarChar(10)
+  department       String        @db.VarChar(30)
   /// A division id or ALL_DIVISIONS | ESTATE_OFFICE | FACTORY.
-  costCenter     String    @map("cost_center") @db.VarChar(26)
+  costCenter       String        @map("cost_center") @db.VarChar(26)
   /// OPEX | CAPEX
-  category       String    @db.VarChar(5)
-  reference      String?   @db.VarChar(120)
-  justification  String?   @db.Text
-  remarks        String?   @db.Text
-  attachments    Json
-  status         String    @default("DRAFT") @db.VarChar(10)
-  workflowLevels Json?     @map("workflow_levels")
-  currentStep    Int?      @map("current_step")
-  submittedAt    DateTime? @map("submitted_at")
-  decidedAt      DateTime? @map("decided_at")
-  createdAt      DateTime  @default(now()) @map("created_at")
-  createdBy      String    @map("created_by") @db.Char(26)
-  updatedAt      DateTime  @updatedAt @map("updated_at")
-  updatedBy      String    @map("updated_by") @db.Char(26)
-  deletedAt      DateTime? @map("deleted_at")
-  deletedBy      String?   @map("deleted_by") @db.Char(26)
+  category         String        @db.VarChar(5)
+  reference        String?       @db.VarChar(120)
+  justification    String?       @db.Text
+  remarks          String?       @db.Text
+  attachments      Json
+  status           String        @default("DRAFT") @db.VarChar(10)
+  workflowLevels   Json?         @map("workflow_levels")
+  currentStep      Int?          @map("current_step")
+  submittedAt      DateTime?     @map("submitted_at")
+  decidedAt        DateTime?     @map("decided_at")
+  createdAt        DateTime      @default(now()) @map("created_at")
+  createdBy        String        @map("created_by") @db.Char(26)
+  updatedAt        DateTime      @updatedAt @map("updated_at")
+  updatedBy        String        @map("updated_by") @db.Char(26)
+  deletedAt        DateTime?     @map("deleted_at")
+  deletedBy        String?       @map("deleted_by") @db.Char(26)
 
   budgetRef Budget                 @relation(fields: [budget], references: [id])
   lines     DepartmentBudgetLine[]
@@ -2290,24 +2325,26 @@ model DepartmentBudgetLine {
 /// per budget line, approved with the budget workflow (ALLOCATION). Code ALLOC-YYYY-####. On approval the
 /// amounts (and their %) are written to the budget's lines. One Pending allocation per budget at a time.
 model BudgetAllocation {
-  id               String    @id @db.Char(26)
-  code             String    @db.VarChar(30)
-  budget           String    @map("budget_id") @db.Char(26)
-  financialYear    String    @map("financial_year") @db.VarChar(9)
-  estate           String    @map("estate_id") @db.Char(26)
-  allocationMethod String    @map("allocation_method") @db.VarChar(10)
-  notes            String?   @db.Text
-  status           String    @default("DRAFT") @db.VarChar(10)
-  workflowLevels   Json?     @map("workflow_levels")
-  currentStep      Int?      @map("current_step")
-  submittedAt      DateTime? @map("submitted_at")
-  decidedAt        DateTime? @map("decided_at")
-  createdAt        DateTime  @default(now()) @map("created_at")
-  createdBy        String    @map("created_by") @db.Char(26)
-  updatedAt        DateTime  @updatedAt @map("updated_at")
-  updatedBy        String    @map("updated_by") @db.Char(26)
-  deletedAt        DateTime? @map("deleted_at")
-  deletedBy        String?   @map("deleted_by") @db.Char(26)
+  id               String        @id @db.Char(26)
+  code             String        @db.VarChar(30)
+  budget           String        @map("budget_id") @db.Char(26)
+  financialYear    String        @map("financial_year") @db.VarChar(9)
+  /// RP1-287 the year in Master Data → Financial Year.
+  financialYearRef FinancialYear @relation(fields: [financialYear], references: [code], onDelete: Restrict, onUpdate: Restrict)
+  estate           String        @map("estate_id") @db.Char(26)
+  allocationMethod String        @map("allocation_method") @db.VarChar(10)
+  notes            String?       @db.Text
+  status           String        @default("DRAFT") @db.VarChar(10)
+  workflowLevels   Json?         @map("workflow_levels")
+  currentStep      Int?          @map("current_step")
+  submittedAt      DateTime?     @map("submitted_at")
+  decidedAt        DateTime?     @map("decided_at")
+  createdAt        DateTime      @default(now()) @map("created_at")
+  createdBy        String        @map("created_by") @db.Char(26)
+  updatedAt        DateTime      @updatedAt @map("updated_at")
+  updatedBy        String        @map("updated_by") @db.Char(26)
+  deletedAt        DateTime?     @map("deleted_at")
+  deletedBy        String?       @map("deleted_by") @db.Char(26)
 
   budgetRef Budget                 @relation(fields: [budget], references: [id])
   lines     BudgetAllocationLine[]
@@ -2336,30 +2373,32 @@ model BudgetAllocationLine {
 /// head; `budget` = the annual budget it was checked against. A commitment (PO / PR) marked Paid becomes an
 /// actual expense (`paidDate` set). Budget Control rules of Settings apply. Approval module `budget`.
 model BudgetExpense {
-  id            String    @id @db.Char(26)
-  code          String    @db.VarChar(30)
-  expenseDate   DateTime  @map("expense_date") @db.Date
-  financialYear String    @map("financial_year") @db.VarChar(9)
-  estate        String    @map("estate_id") @db.Char(26)
-  department    String    @db.VarChar(30)
-  costCenter    String    @map("cost_center") @db.VarChar(26)
-  head          String    @db.VarChar(40)
-  subHead       String?   @map("sub_head") @db.VarChar(60)
-  category      String    @db.VarChar(5)
+  id               String        @id @db.Char(26)
+  code             String        @db.VarChar(30)
+  expenseDate      DateTime      @map("expense_date") @db.Date
+  financialYear    String        @map("financial_year") @db.VarChar(9)
+  /// RP1-287 the year in Master Data → Financial Year.
+  financialYearRef FinancialYear @relation(fields: [financialYear], references: [code], onDelete: Restrict, onUpdate: Restrict)
+  estate           String        @map("estate_id") @db.Char(26)
+  department       String        @db.VarChar(30)
+  costCenter       String        @map("cost_center") @db.VarChar(26)
+  head             String        @db.VarChar(40)
+  subHead          String?       @map("sub_head") @db.VarChar(60)
+  category         String        @db.VarChar(5)
   /// ACTUAL | COMMITMENT
-  type          String    @db.VarChar(10)
-  referenceNo   String?   @map("reference_no") @db.VarChar(60)
-  amount        Decimal   @db.Decimal(15, 2)
-  description   String?   @db.Text
-  attachments   Json
-  budget        String?   @map("budget_id") @db.Char(26)
-  paidDate      DateTime? @map("paid_date") @db.Date
-  createdAt     DateTime  @default(now()) @map("created_at")
-  createdBy     String    @map("created_by") @db.Char(26)
-  updatedAt     DateTime  @updatedAt @map("updated_at")
-  updatedBy     String    @map("updated_by") @db.Char(26)
-  deletedAt     DateTime? @map("deleted_at")
-  deletedBy     String?   @map("deleted_by") @db.Char(26)
+  type             String        @db.VarChar(10)
+  referenceNo      String?       @map("reference_no") @db.VarChar(60)
+  amount           Decimal       @db.Decimal(15, 2)
+  description      String?       @db.Text
+  attachments      Json
+  budget           String?       @map("budget_id") @db.Char(26)
+  paidDate         DateTime?     @map("paid_date") @db.Date
+  createdAt        DateTime      @default(now()) @map("created_at")
+  createdBy        String        @map("created_by") @db.Char(26)
+  updatedAt        DateTime      @updatedAt @map("updated_at")
+  updatedBy        String        @map("updated_by") @db.Char(26)
+  deletedAt        DateTime?     @map("deleted_at")
+  deletedBy        String?       @map("deleted_by") @db.Char(26)
 
   estateRef Estate  @relation(fields: [estate], references: [id])
   budgetRef Budget? @relation(fields: [budget], references: [id])
@@ -2375,33 +2414,35 @@ model BudgetExpense {
 /// (Increase >= 0, Decrease <= 0, Reallocation nets to 0). Budget workflow `REVISION`; the last approval applies
 /// the changes to the budget lines (each line keeps its monthly %) and stores the original amounts on the lines.
 model BudgetRevision {
-  id             String    @id @db.Char(26)
-  code           String    @db.VarChar(30)
-  revisionNo     String    @map("revision_no") @db.VarChar(6)
-  budget         String    @map("budget_id") @db.Char(26)
-  financialYear  String    @map("financial_year") @db.VarChar(9)
-  estate         String    @map("estate_id") @db.Char(26)
-  department     String    @db.VarChar(30)
+  id               String        @id @db.Char(26)
+  code             String        @db.VarChar(30)
+  revisionNo       String        @map("revision_no") @db.VarChar(6)
+  budget           String        @map("budget_id") @db.Char(26)
+  financialYear    String        @map("financial_year") @db.VarChar(9)
+  /// RP1-287 the year in Master Data → Financial Year.
+  financialYearRef FinancialYear @relation(fields: [financialYear], references: [code], onDelete: Restrict, onUpdate: Restrict)
+  estate           String        @map("estate_id") @db.Char(26)
+  department       String        @db.VarChar(30)
   /// OPEX | CAPEX
-  category       String    @db.VarChar(5)
+  category         String        @db.VarChar(5)
   /// INCREASE | DECREASE | REALLOCATION
-  revisionType   String    @map("revision_type") @db.VarChar(12)
-  title          String    @db.VarChar(150)
-  revisionDate   DateTime  @map("revision_date") @db.Date
-  justification  String?   @db.Text
-  remarks        String?   @db.Text
-  attachments    Json
-  status         String    @default("DRAFT") @db.VarChar(10)
-  workflowLevels Json?     @map("workflow_levels")
-  currentStep    Int?      @map("current_step")
-  submittedAt    DateTime? @map("submitted_at")
-  decidedAt      DateTime? @map("decided_at")
-  createdAt      DateTime  @default(now()) @map("created_at")
-  createdBy      String    @map("created_by") @db.Char(26)
-  updatedAt      DateTime  @updatedAt @map("updated_at")
-  updatedBy      String    @map("updated_by") @db.Char(26)
-  deletedAt      DateTime? @map("deleted_at")
-  deletedBy      String?   @map("deleted_by") @db.Char(26)
+  revisionType     String        @map("revision_type") @db.VarChar(12)
+  title            String        @db.VarChar(150)
+  revisionDate     DateTime      @map("revision_date") @db.Date
+  justification    String?       @db.Text
+  remarks          String?       @db.Text
+  attachments      Json
+  status           String        @default("DRAFT") @db.VarChar(10)
+  workflowLevels   Json?         @map("workflow_levels")
+  currentStep      Int?          @map("current_step")
+  submittedAt      DateTime?     @map("submitted_at")
+  decidedAt        DateTime?     @map("decided_at")
+  createdAt        DateTime      @default(now()) @map("created_at")
+  createdBy        String        @map("created_by") @db.Char(26)
+  updatedAt        DateTime      @updatedAt @map("updated_at")
+  updatedBy        String        @map("updated_by") @db.Char(26)
+  deletedAt        DateTime?     @map("deleted_at")
+  deletedBy        String?       @map("deleted_by") @db.Char(26)
 
   budgetRef Budget               @relation(fields: [budget], references: [id])
   lines     BudgetRevisionLine[]
@@ -2432,29 +2473,31 @@ model BudgetRevisionLine {
 /// available (budget - actual - committed). Budget workflow `TRANSFER`; the last approval moves the amounts (each
 /// budget line keeps its monthly %, so the monthly split moves in proportion).
 model BudgetTransfer {
-  id             String    @id @db.Char(26)
-  code           String    @db.VarChar(30)
-  transferDate   DateTime  @map("transfer_date") @db.Date
-  budget         String    @map("budget_id") @db.Char(26)
-  financialYear  String    @map("financial_year") @db.VarChar(9)
-  estate         String    @map("estate_id") @db.Char(26)
-  department     String    @db.VarChar(30)
-  transferType   String    @default("WITHIN_DEPARTMENT") @map("transfer_type") @db.VarChar(20)
-  title          String    @db.VarChar(150)
-  remarks        String?   @db.Text
-  justification  String    @db.Text
-  attachments    Json
-  status         String    @default("DRAFT") @db.VarChar(10)
-  workflowLevels Json?     @map("workflow_levels")
-  currentStep    Int?      @map("current_step")
-  submittedAt    DateTime? @map("submitted_at")
-  decidedAt      DateTime? @map("decided_at")
-  createdAt      DateTime  @default(now()) @map("created_at")
-  createdBy      String    @map("created_by") @db.Char(26)
-  updatedAt      DateTime  @updatedAt @map("updated_at")
-  updatedBy      String    @map("updated_by") @db.Char(26)
-  deletedAt      DateTime? @map("deleted_at")
-  deletedBy      String?   @map("deleted_by") @db.Char(26)
+  id               String        @id @db.Char(26)
+  code             String        @db.VarChar(30)
+  transferDate     DateTime      @map("transfer_date") @db.Date
+  budget           String        @map("budget_id") @db.Char(26)
+  financialYear    String        @map("financial_year") @db.VarChar(9)
+  /// RP1-287 the year in Master Data → Financial Year.
+  financialYearRef FinancialYear @relation(fields: [financialYear], references: [code], onDelete: Restrict, onUpdate: Restrict)
+  estate           String        @map("estate_id") @db.Char(26)
+  department       String        @db.VarChar(30)
+  transferType     String        @default("WITHIN_DEPARTMENT") @map("transfer_type") @db.VarChar(20)
+  title            String        @db.VarChar(150)
+  remarks          String?       @db.Text
+  justification    String        @db.Text
+  attachments      Json
+  status           String        @default("DRAFT") @db.VarChar(10)
+  workflowLevels   Json?         @map("workflow_levels")
+  currentStep      Int?          @map("current_step")
+  submittedAt      DateTime?     @map("submitted_at")
+  decidedAt        DateTime?     @map("decided_at")
+  createdAt        DateTime      @default(now()) @map("created_at")
+  createdBy        String        @map("created_by") @db.Char(26)
+  updatedAt        DateTime      @updatedAt @map("updated_at")
+  updatedBy        String        @map("updated_by") @db.Char(26)
+  deletedAt        DateTime?     @map("deleted_at")
+  deletedBy        String?       @map("deleted_by") @db.Char(26)
 
   budgetRef Budget               @relation(fields: [budget], references: [id])
   lines     BudgetTransferLine[]

@@ -26,6 +26,7 @@ import { changeHead, nextPosition } from './headChanges.js';
 import { budgetSettings, codeOf, fyLabel } from './settings.js';
 import { spending, spentOf } from './spending.js';
 import { EDITABLE, STATUSES, registerWorkflowDoc, statusLabel, workflowView } from './workflow.js';
+import { budgetYearProblem } from '../master/yearLookup.js';
 
 /**
  * RP1-258 B.8 Budget Revision (`/budget-revision`, `images/9.jpeg`): `/budget-revisions`. A revision of one
@@ -311,6 +312,9 @@ export const budgetRevisionsRouter = defineResource('/budget-revisions', {
   skipApproval: () => true,
   check: async (values, id, rows) => {
     const fields: Record<string, string> = {};
+    // RP1-287: the year must be an Open year of Master Data → Financial Year.
+    const yearIssue = await budgetYearProblem(values.budget);
+    if (yearIssue) fields.financialYear = yearIssue;
     if (id) {
       const before = await db.budgetRevision.findFirst({
         where: { id, deletedAt: null },

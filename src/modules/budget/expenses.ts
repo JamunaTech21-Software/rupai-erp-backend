@@ -20,7 +20,8 @@ import {
   labelIn,
   subHeadOf,
 } from './heads.js';
-import { budgetSettings, codeOf, financialYearOf, financialYearRange, fyLabel } from './settings.js';
+import { budgetSettings, codeOf, financialYearOf, fyLabel } from './settings.js';
+import { currentYear, rangeOf, yearOfDate } from '../master/yearLookup.js';
 import { spending, spentOf } from './spending.js';
 import { statusLabel } from './workflow.js';
 
@@ -79,7 +80,20 @@ export interface ControlInput {
 /** The Budget Control answer for one entry: the numbers, the level and (when refused) the field and reason. */
 export async function budgetControl(input: ControlInput) {
   const s = await budgetSettings();
-  const fy = financialYearOf(input.date, s.yearStartMonth);
+  // RP1-287: the year whose start–end holds the date (Master Data → Financial Year); it must be Open.
+  const year = await yearOfDate(input.date);
+  const fy = year?.code ?? financialYearOf(input.date, s.yearStartMonth);
+  const yearIssue = !year
+    ? {
+        field: 'expenseDate',
+        message: `No financial year contains ${input.date}. Add it in Master Data → Financial Year.`,
+      }
+    : year.status !== 'OPEN'
+      ? {
+          field: 'expenseDate',
+          message: `${year.name} (${year.code}) is Closed: expenses in it cannot be added or changed.`,
+        }
+      : null;
   const budgets = await db.budget.findMany({
     where: { estate: input.estate, financialYear: fy, deletedAt: null },
     orderBy: { updatedAt: 'desc' },
@@ -129,6 +143,7 @@ export async function budgetControl(input: ControlInput) {
         ? `Over the budget by more than the ${s.overspendingLimit}% allowed: ${after.toLocaleString('en-IN')} of ${headBudget.toLocaleString('en-IN')} taka.`
         : `Over the budget: ${after.toLocaleString('en-IN')} of ${headBudget.toLocaleString('en-IN')} taka (${round2(headBudget - used).toLocaleString('en-IN')} left).`,
     };
+  if (yearIssue) problem = yearIssue;
   const level = !headBudget
     ? 'NO_BUDGET'
     : utilization > s.overBudgetThreshold
@@ -141,6 +156,8 @@ export async function budgetControl(input: ControlInput) {
   return {
     financialYear: fy,
     financialYearLabel: fyText,
+    financialYearName: year?.name ?? null,
+    financialYearStatus: year?.status ?? null,
     budget: budget
       ? {
           id: budget.id,
@@ -271,7 +288,8 @@ export const budgetExpensesRouter = defineResource('/budget-expenses', {
   },
   onSave: async (values) => {
     const s = await budgetSettings();
-    const fy = financialYearOf(isoDate(values.expenseDate), s.yearStartMonth);
+    const date = isoDate(values.expenseDate);
+    const fy = (await yearOfDate(date))?.code ?? financialYearOf(date, s.yearStartMonth);
     const c = await budgetControl({
       estate: String(values.estate),
       date: isoDate(values.expenseDate),
@@ -444,13 +462,13 @@ const markPaid = defineCustomWrite({
 export const budgetExpenseExtrasRouter = Router();
 
 budgetExpenseExtrasRouter.get('/filter-options', async (_req, res) => {
-  const s = await budgetSettings();
+  const [s, current] = await Promise.all([budgetSettings(), currentYear()]);
   res.json({
     types: numbered(TYPES),
     statuses: numbered(Object.entries(STATUS_LABELS).map(([value, label]) => ({ value, label }))),
     departments: numbered(BUDGET_DEPARTMENTS),
     defaultFinancialYear: s.defaultFinancialYear,
-    financialYearRange: financialYearRange(s.defaultFinancialYear, s.yearStartMonth),
+    financialYearRange: current ? rangeOf(current) : null,
     budgetControl: {
       enforceBudgetLimit: s.enforceBudgetLimit,
       includeCommitment: s.includeCommitment,
@@ -469,7 +487,9 @@ budgetExpenseExtrasRouter.get('/next-code', async (req, res) => {
     typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date)
       ? req.query.date
       : todayDhaka();
-  res.json({ code: await nextCode(financialYearOf(date, s.yearStartMonth)) });
+  res.json({
+    code: await nextCode((await yearOfDate(date))?.code ?? financialYearOf(date, s.yearStartMonth)),
+  });
 });
 
 /** The form's Budget Check box: `?estate=&date=&department=&head=&amount=&type=&exclude=`. */
