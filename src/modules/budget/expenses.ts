@@ -11,15 +11,8 @@ import { toJson } from '../../lib/serialize.js';
 import { z } from '../../lib/validation.js';
 import { todayDhaka } from '../weather/entries.js';
 import { attachmentProblems, round2 } from './budgets.js';
-import {
-  BUDGET_DEPARTMENTS,
-  BUDGET_HEADS,
-  CATEGORY_LABELS,
-  OTHER_COST_CENTERS,
-  headOf,
-  labelIn,
-  subHeadOf,
-} from './heads.js';
+import { headBook, headBooks, headProblem, subHeadProblem } from './headBook.js';
+import { BUDGET_DEPARTMENTS, CATEGORY_LABELS, OTHER_COST_CENTERS, labelIn } from './heads.js';
 import { budgetSettings, codeOf, financialYearOf, fyLabel } from './settings.js';
 import { currentYear, defaultYear, rangeOf, yearOfDate } from '../master/yearLookup.js';
 import { spending, spentOf } from './spending.js';
@@ -56,7 +49,8 @@ const schema = z.object({
     (v) => (v === undefined || v === null || v === '' ? 'ALL_DIVISIONS' : v),
     text(26),
   ),
-  head: oneOf(valuesOf(BUDGET_HEADS)),
+  // RP1-295: a head of the estate's year (of the Expense Date) in Master Data → Budget Head (Budget Control).
+  head: text(40),
   subHead: optText(60),
   type: oneOf(valuesOf(TYPES)),
   referenceNo: optText(60),
@@ -94,6 +88,16 @@ export async function budgetControl(input: ControlInput) {
           message: `${year.name} (${year.code}) is Closed for this estate: expenses in it cannot be added or changed.`,
         }
       : null;
+  // RP1-295: the head must be an Active head of the estate's year allowed for the department (the edited expense
+  // may keep its Inactive head).
+  const book = await headBook(input.estate, fy);
+  const before = input.exclude
+    ? await db.budgetExpense.findFirst({ where: { id: input.exclude }, select: { head: true } })
+    : null;
+  const headIssue =
+    year && !yearIssue
+      ? headProblem(book, input.head, input.department, new Set(before ? [before.head] : []))
+      : undefined;
   const budgets = await db.budget.findMany({
     where: { estate: input.estate, financialYear: fy, deletedAt: null },
     orderBy: { updatedAt: 'desc' },
@@ -134,7 +138,7 @@ export async function budgetControl(input: ControlInput) {
   } else if (!headBudget && s.requireBudgetCheck)
     problem = {
       field: 'head',
-      message: `${labelIn(BUDGET_DEPARTMENTS, input.department)} has no budget for ${headOf(input.head)?.label ?? input.head} in ${budget.budgetCode}.`,
+      message: `${labelIn(BUDGET_DEPARTMENTS, input.department)} has no budget for ${book.label(input.head)} in ${budget.budgetCode}.`,
     };
   else if (s.enforceBudgetLimit && counts && headBudget && after > headBudget && after > ceiling)
     problem = {
@@ -143,6 +147,7 @@ export async function budgetControl(input: ControlInput) {
         ? `Over the budget by more than the ${s.overspendingLimit}% allowed: ${after.toLocaleString('en-IN')} of ${headBudget.toLocaleString('en-IN')} taka.`
         : `Over the budget: ${after.toLocaleString('en-IN')} of ${headBudget.toLocaleString('en-IN')} taka (${round2(headBudget - used).toLocaleString('en-IN')} left).`,
     };
+  if (headIssue) problem = { field: 'head', message: headIssue };
   if (yearIssue) problem = yearIssue;
   const level = !headBudget
     ? 'NO_BUDGET'
@@ -158,6 +163,9 @@ export async function budgetControl(input: ControlInput) {
     financialYearLabel: fyText,
     financialYearName: year?.name ?? null,
     financialYearStatus: year?.status ?? null,
+    head: input.head,
+    headLabel: book.label(input.head),
+    category: book.head(input.head)?.category ?? null,
     budget: budget
       ? {
           id: budget.id,
@@ -261,8 +269,22 @@ export const budgetExpensesRouter = defineResource('/budget-expenses', {
       });
       if (!d) fields.costCenter = 'Select a division of this estate or another cost center from the list.';
     }
-    if (values.subHead !== null && values.subHead !== undefined && !subHeadOf(values.head, values.subHead))
-      fields.subHead = 'Select a sub head of this budget head.';
+    // RP1-295 the sub head of the estate's year head (an edited expense may keep its Inactive one).
+    if (values.subHead !== null && values.subHead !== undefined && values.subHead !== '') {
+      const y = estate ? await yearOfDate(estate.id, date) : null;
+      if (y) {
+        const saved = id
+          ? await db.budgetExpense.findFirst({ where: { id }, select: { head: true, subHead: true } })
+          : null;
+        const issue = subHeadProblem(
+          await headBook(estate?.id, y.code),
+          values.head,
+          values.subHead,
+          new Set(saved ? [`${saved.head}|${saved.subHead ?? ''}`] : []),
+        );
+        if (issue) fields.subHead = issue;
+      }
+    }
     Object.assign(fields, await attachmentProblems(values.attachments));
     if (id) {
       const before = await db.budgetExpense.findFirst({
@@ -300,7 +322,7 @@ export const budgetExpensesRouter = defineResource('/budget-expenses', {
     });
     return {
       financialYear: fy,
-      category: headOf(values.head)?.category ?? 'OPEX',
+      category: c.category ?? 'OPEX',
       budget: c.budget?.id ?? null,
     };
   },
@@ -310,8 +332,6 @@ export const budgetExpensesRouter = defineResource('/budget-expenses', {
     paidDate: row.paidDate ? isoDate(row.paidDate) : null,
     financialYearLabel: fyLabel(String(row.financialYear)),
     departmentLabel: labelIn(BUDGET_DEPARTMENTS, row.department),
-    headLabel: headOf(row.head)?.label ?? null,
-    subHeadLabel: subHeadOf(row.head, row.subHead)?.label ?? null,
     categoryLabel: CATEGORY_LABELS[String(row.category)] ?? null,
     typeLabel: labelIn(TYPES, row.type),
     status: statusOf(row),
@@ -319,6 +339,10 @@ export const budgetExpensesRouter = defineResource('/budget-expenses', {
     canMarkPaid: row.type === 'COMMITMENT',
   }),
   enrich: async (rows) => {
+    // RP1-295 head names from the estate + year's Budget Heads.
+    const books = await headBooks(
+      rows.map((r) => ({ estate: String(r.estate), financialYear: String(r.financialYear) })),
+    );
     const ids = [...new Set(rows.map((r) => String(r.costCenter)).filter((v) => !OTHERS.includes(v)))];
     const divisions = new Map(
       ids.length
@@ -345,6 +369,8 @@ export const budgetExpensesRouter = defineResource('/budget-expenses', {
           costCenterLabel:
             labelIn(OTHER_COST_CENTERS, r.costCenter) ?? divisions.get(String(r.costCenter)) ?? null,
           budgetCode: budgets.get(String(r.budget)) ?? null,
+          headLabel: r.head ? books.of(r.estate, r.financialYear).label(r.head) : null,
+          subHeadLabel: books.of(r.estate, r.financialYear).subLabel(r.head, r.subHead),
         },
       ]),
     );
@@ -504,7 +530,7 @@ budgetExpenseExtrasRouter.get('/budget-check', async (req, res) => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(q('date'))) fields.date = 'Use the format YYYY-MM-DD.';
   if (!valuesOf(BUDGET_DEPARTMENTS).includes(q('department')))
     fields.department = 'Select a value from the list.';
-  if (!valuesOf(BUDGET_HEADS).includes(q('head'))) fields.head = 'Select a value from the list.';
+  if (!q('head')) fields.head = 'Select a budget head.';
   const amount = q('amount') === '' ? 0 : Number(q('amount'));
   if (!(amount >= 0)) fields.amount = 'Must be 0 or more.';
   const type = q('type') || 'ACTUAL';

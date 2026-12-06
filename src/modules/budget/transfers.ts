@@ -11,7 +11,8 @@ import { z } from '../../lib/validation.js';
 import { todayDhaka } from '../weather/entries.js';
 import { attachmentProblems, round2 } from './budgets.js';
 import { changeHead, nextPosition } from './headChanges.js';
-import { BUDGET_DEPARTMENTS, BUDGET_HEADS, headOf, labelIn, subHeadOf } from './heads.js';
+import { type HeadBook, headBook, headBooks, headProblem, subHeadProblem } from './headBook.js';
+import { BUDGET_DEPARTMENTS, labelIn } from './heads.js';
 import { budgetSettings, codeOf, defaultYearFor, fyLabel } from './settings.js';
 import { spending, spentOf } from './spending.js';
 import { EDITABLE, STATUSES, registerWorkflowDoc, statusLabel, workflowView } from './workflow.js';
@@ -36,9 +37,10 @@ const isoDate = (v: unknown) =>
 const money = (v: number) => v.toLocaleString('en-IN');
 
 const lineSchema = z.object({
-  fromHead: oneOf(valuesOf(BUDGET_HEADS)),
+  // RP1-295: heads of the budget's estate + year in Master Data → Budget Head (checked in `lineProblems`).
+  fromHead: text(40),
   fromSubHead: optText(60),
-  toHead: oneOf(valuesOf(BUDGET_HEADS)),
+  toHead: text(40),
   toSubHead: optText(60),
   amount: num('Must be more than 0.')
     .refine((v) => v > 0, 'Must be more than 0.')
@@ -87,8 +89,9 @@ async function approvedBudgetOf(estate: string, financialYear: string) {
 type FullBudget = NonNullable<Awaited<ReturnType<typeof approvedBudgetOf>>>;
 
 /** Budget, actual, committed and available of each head of the department. */
-async function positions(b: FullBudget, department: string, heads: string[]) {
+async function positions(b: FullBudget, department: string, heads: string[], book?: HeadBook) {
   const spent = await spending(b.estate, b.financialYear);
+  const names = book ?? (await headBook(b.estate, b.financialYear));
   return heads.map((head) => {
     const budget = sum(
       b.lines
@@ -98,8 +101,8 @@ async function positions(b: FullBudget, department: string, heads: string[]) {
     const s = spentOf(spent, { estate: b.estate, financialYear: b.financialYear, department, head });
     return {
       head,
-      headLabel: headOf(head)?.label ?? head,
-      category: headOf(head)?.category ?? null,
+      headLabel: names.label(head),
+      category: names.head(head)?.category ?? null,
       budget,
       actual: round2(s.actual),
       committed: round2(s.commitment),
@@ -113,20 +116,27 @@ const headsOf = (lines: TLine[]) => [...new Set(lines.flatMap((l) => [l.fromHead
 async function lineProblems(b: FullBudget, department: string, lines: TLine[]) {
   const fields: Record<string, string> = {};
   if (!lines.length) return { lines: 'Add at least one transfer line.' };
-  const pos = new Map((await positions(b, department, headsOf(lines))).map((p) => [p.head, p]));
+  const book = await headBook(b.estate, b.financialYear);
+  const pos = new Map((await positions(b, department, headsOf(lines), book)).map((p) => [p.head, p]));
+  // RP1-295: a head the department already holds may be Inactive (money can still leave it or come back).
+  const held = new Set(b.lines.filter((x) => x.department === department).map((x) => x.head));
   lines.forEach((l, i) => {
-    const from = headOf(l.fromHead);
-    const to = headOf(l.toHead);
+    const fromIssue = headProblem(book, l.fromHead, department, held);
+    const toIssue = headProblem(book, l.toHead, department, held);
+    if (fromIssue) fields[`lines.${i}.fromHead`] = fromIssue;
+    if (toIssue) fields[`lines.${i}.toHead`] = toIssue;
+    const from = fromIssue ? null : book.head(l.fromHead);
+    const to = toIssue ? null : book.head(l.toHead);
     if (!from || !to) return;
     if (l.fromHead === l.toHead)
       fields[`lines.${i}.toHead`] = 'Pick a different budget head to receive the amount.';
     else if (from.category !== to.category)
       fields[`lines.${i}.toHead`] =
         `${from.label} is ${from.category} and ${to.label} is ${to.category}: move between categories with a Budget Revision.`;
-    if (l.fromSubHead && !subHeadOf(l.fromHead, l.fromSubHead))
-      fields[`lines.${i}.fromSubHead`] = 'Select a sub head of this budget head.';
-    if (l.toSubHead && !subHeadOf(l.toHead, l.toSubHead))
-      fields[`lines.${i}.toSubHead`] = 'Select a sub head of this budget head.';
+    const fromSub = subHeadProblem(book, l.fromHead, l.fromSubHead);
+    if (fromSub) fields[`lines.${i}.fromSubHead`] = fromSub;
+    const toSub = subHeadProblem(book, l.toHead, l.toSubHead);
+    if (toSub) fields[`lines.${i}.toSubHead`] = toSub;
     if (!pos.get(l.fromHead)?.budget)
       fields[`lines.${i}.fromHead`] =
         `${from.label} has no budget in ${labelIn(BUDGET_DEPARTMENTS, department)}.`;
@@ -150,7 +160,8 @@ async function lineProblems(b: FullBudget, department: string, lines: TLine[]) {
 /** Budget Position, lines with availability, Transfer Summary and Budget After Transfer. */
 async function figures(b: FullBudget, department: string, lines: TLine[]) {
   const heads = headsOf(lines);
-  const pos = await positions(b, department, heads);
+  const book = await headBook(b.estate, b.financialYear);
+  const pos = await positions(b, department, heads, book);
   const byHead = new Map(pos.map((p) => [p.head, p]));
   const change = new Map<string, number>();
   for (const l of lines) {
@@ -158,7 +169,7 @@ async function figures(b: FullBudget, department: string, lines: TLine[]) {
     change.set(l.toHead, (change.get(l.toHead) ?? 0) + l.amount);
   }
   const total = sum(lines.map((l) => l.amount));
-  const label = (h: string) => headOf(h)?.label ?? h;
+  const label = (h: string) => book.label(h);
   return {
     budget: { id: b.id, budgetCode: b.budgetCode, status: b.status, statusLabel: statusLabel(b.status) },
     position: pos,
@@ -166,9 +177,9 @@ async function figures(b: FullBudget, department: string, lines: TLine[]) {
       position: i,
       ...l,
       fromHeadLabel: label(l.fromHead),
-      fromSubHeadLabel: subHeadOf(l.fromHead, l.fromSubHead)?.label ?? null,
+      fromSubHeadLabel: book.subLabel(l.fromHead, l.fromSubHead),
       toHeadLabel: label(l.toHead),
-      toSubHeadLabel: subHeadOf(l.toHead, l.toSubHead)?.label ?? null,
+      toSubHeadLabel: book.subLabel(l.toHead, l.toSubHead),
       fromAvailable: byHead.get(l.fromHead)?.available ?? 0,
       toAvailable: byHead.get(l.toHead)?.available ?? 0,
     })),
@@ -231,14 +242,16 @@ export const budgetTransfersRouter = defineResource('/budget-transfers', {
       model: 'budgetTransferLine',
       parentKey: 'transferId',
       schema: lineSchema,
-      decorate: (rows) =>
-        rows.map((r) => ({
+      decorate: async (rows, parent) => {
+        const book = await headBook(parent.estate, parent.financialYear);
+        return rows.map((r) => ({
           ...r,
-          fromHeadLabel: headOf(r.fromHead)?.label ?? null,
-          fromSubHeadLabel: subHeadOf(r.fromHead, r.fromSubHead)?.label ?? null,
-          toHeadLabel: headOf(r.toHead)?.label ?? null,
-          toSubHeadLabel: subHeadOf(r.toHead, r.toSubHead)?.label ?? null,
-        })),
+          fromHeadLabel: r.fromHead ? book.label(r.fromHead) : null,
+          fromSubHeadLabel: book.subLabel(r.fromHead, r.fromSubHead),
+          toHeadLabel: r.toHead ? book.label(r.toHead) : null,
+          toSubHeadLabel: book.subLabel(r.toHead, r.toSubHead),
+        }));
+      },
     },
   ],
   orderBy: [{ transferDate: 'desc' }, { code: 'desc' }, { id: 'asc' }],
@@ -289,6 +302,9 @@ export const budgetTransfersRouter = defineResource('/budget-transfers', {
       where: { transferId: { in: rows.map((r) => String(r.id)) } },
       select: { transferId: true, amount: true, fromHead: true, toHead: true },
     });
+    const books = await headBooks(
+      rows.map((r) => ({ estate: String(r.estate), financialYear: String(r.financialYear) })),
+    );
     const budgets = new Map(
       (
         await db.budget.findMany({
@@ -306,8 +322,12 @@ export const budgetTransfersRouter = defineResource('/budget-transfers', {
             budgetCode: budgets.get(String(r.budget)) ?? null,
             totalTransferAmount: sum(mine.map((l) => Number(l.amount))),
             totalLines: mine.length,
-            fromHeads: [...new Set(mine.map((l) => headOf(l.fromHead)?.label))].join(', '),
-            toHeads: [...new Set(mine.map((l) => headOf(l.toHead)?.label))].join(', '),
+            fromHeads: [
+              ...new Set(mine.map((l) => books.of(r.estate, r.financialYear).label(l.fromHead))),
+            ].join(', '),
+            toHeads: [...new Set(mine.map((l) => books.of(r.estate, r.financialYear).label(l.toHead)))].join(
+              ', ',
+            ),
           },
         ];
       }),
@@ -362,6 +382,7 @@ async function applyTransfer(tx: Tx, row: Record<string, unknown>, userId: strin
       `This transfer no longer fits the budget: ${Object.values(problems)[0]} Return it to the preparer.`,
       problems,
     );
+  const book = await headBook(b.estate, b.financialYear);
   const change = new Map<string, number>();
   for (const l of lines) {
     change.set(l.fromHead, (change.get(l.fromHead) ?? 0) - l.amount);
@@ -378,7 +399,7 @@ async function applyTransfer(tx: Tx, row: Record<string, unknown>, userId: strin
       department,
       head,
       round2(delta),
-      headOf(head)?.category ?? 'OPEX',
+      book.head(head)?.category ?? 'OPEX',
       position,
     );
   await tx.budget.update({ where: { id: b.id }, data: { updatedAt: new Date(), updatedBy: userId } });

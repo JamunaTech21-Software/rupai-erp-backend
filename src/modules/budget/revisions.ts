@@ -21,7 +21,8 @@ import {
   norm,
   round2,
 } from './budgets.js';
-import { BUDGET_DEPARTMENTS, BUDGET_HEADS, CATEGORY_LABELS, headOf, labelIn } from './heads.js';
+import { anyHeadBook, headBook, headProblem } from './headBook.js';
+import { BUDGET_DEPARTMENTS, CATEGORY_LABELS, labelIn } from './heads.js';
 import { changeHead, nextPosition } from './headChanges.js';
 import { budgetSettings, codeOf, fyLabel } from './settings.js';
 import { spending, spentOf } from './spending.js';
@@ -56,7 +57,8 @@ const isoDate = (v: unknown) =>
 const money = (v: number) => v.toLocaleString('en-IN');
 
 const lineSchema = z.object({
-  head: oneOf(valuesOf(BUDGET_HEADS)),
+  // RP1-295: a head of the budget's estate + year in Master Data → Budget Head (checked in `lineProblems`).
+  head: text(40),
   revisionAmount: signedNum().refine((v) => Math.abs(v) < 1e13, 'Too large.'),
   remarks: optText(250),
 });
@@ -114,9 +116,14 @@ async function lineProblems(
   const fields: Record<string, string> = {};
   if (!lines.length) return { lines: 'Add at least one budget line.' };
   const spent = await spending(b.estate, b.financialYear);
+  // RP1-295 heads of the budget's estate + year; one the department already holds may be Inactive.
+  const book = await headBook(b.estate, b.financialYear);
+  const held = new Set(b.lines.filter((x) => x.department === department).map((x) => x.head));
   const seen = new Set<string>();
   lines.forEach((l, i) => {
-    const head = headOf(l.head);
+    const problem = headProblem(book, l.head, department, held);
+    if (problem) return void (fields[`lines.${i}.head`] = problem);
+    const head = book.head(l.head);
     if (!head) return;
     if (seen.has(l.head)) return void (fields[`lines.${i}.head`] = 'This budget head is in the list twice.');
     seen.add(l.head);
@@ -170,6 +177,7 @@ async function impact(
   opts: { exclude?: string; originals?: Map<string, number> } = {},
 ) {
   const settings = await budgetSettings();
+  const book = await headBook(b.estate, b.financialYear);
   const deptLines = b.lines.filter((x) => x.department === department);
   const rows = lines.map((l, i) => {
     const mine = deptLines.filter((x) => x.head === l.head);
@@ -185,9 +193,9 @@ async function impact(
     return {
       position: i,
       head: l.head,
-      headLabel: headOf(l.head)?.label ?? l.head,
-      category: headOf(l.head)?.category ?? null,
-      categoryLabel: headOf(l.head)?.category ?? null,
+      headLabel: book.label(l.head),
+      category: book.head(l.head)?.category ?? null,
+      categoryLabel: book.head(l.head)?.category ?? null,
       originalAmount: original,
       revisionAmount: round2(l.revisionAmount),
       revisedAmount: revised,
@@ -544,10 +552,11 @@ budgetRevisionExtrasRouter.get('/department-heads', async (req, res) => {
   const lines = b.lines.filter(
     (l) => l.department === q('department') && (!q('category') || l.category === q('category')),
   );
+  const book = await headBook(b.estate, b.financialYear);
   const heads = [...new Set(lines.map((l) => l.head))].map((h) => ({
     head: h,
-    headLabel: headOf(h)?.label ?? h,
-    category: headOf(h)?.category ?? null,
+    headLabel: book.label(h),
+    category: book.head(h)?.category ?? null,
     amount: sum(lines.filter((l) => l.head === h).map((l) => Number(l.annualAmount))),
   }));
   res.json({
@@ -615,6 +624,7 @@ budgetRevisionExtrasRouter.get('/:id/workflow', async (req, res) => {
 budgetRevisionExtrasRouter.get('/import-template', async (req, res) => {
   const q = (k: string) => (typeof req.query[k] === 'string' ? req.query[k].trim() : '');
   const b = q('budget') ? await approvedBudget(q('budget')) : null;
+  const names = b ? await headBook(b.estate, b.financialYear) : await anyHeadBook();
   const book = new ExcelJS.Workbook();
   const sheet = book.addWorksheet('Revision Lines');
   sheet.addRow(['Budget Head', 'Revision Amount (৳)', 'Remarks']);
@@ -626,8 +636,7 @@ budgetRevisionExtrasRouter.get('/import-template', async (req, res) => {
         .map((l) => l.head),
     ),
   ];
-  for (const h of heads.length ? heads : ['FERTILIZER', 'PESTICIDE'])
-    sheet.addRow([headOf(h)?.label ?? h, 0, '']);
+  for (const h of heads.length ? heads : ['FERTILIZER', 'PESTICIDE']) sheet.addRow([names.label(h), 0, '']);
   sheet.columns.forEach((c, i) => (c.width = i === 2 ? 40 : 26));
   res.setHeader('Content-Disposition', 'attachment; filename="budget-revision-lines.xlsx"');
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
@@ -651,11 +660,14 @@ budgetRevisionExtrasRouter.post('/import', async (req, res) => {
   if (!sheet) throw new AppError('VALIDATION', VALIDATION, { file: 'The file has no sheet.' });
   const fields: Record<string, string> = {};
   const lines: RLine[] = [];
+  // RP1-295 names from the budget's heads when `budget` is sent (else any head; the save checks again).
+  const owner = typeof body.budget === 'string' ? await approvedBudget(body.budget) : null;
+  const names = owner ? await headBook(owner.estate, owner.financialYear) : await anyHeadBook();
   sheet.eachRow((row, n) => {
     if (n === 1) return;
     const v = (i: number) => cellValue(row.getCell(i).value);
     if (norm(v(1)) === '' && norm(v(2)) === '') return;
-    const head = BUDGET_HEADS.find((h) => norm(h.label) === norm(v(1)) || norm(h.value) === norm(v(1)));
+    const head = names.heads.find((h) => norm(h.label) === norm(v(1)) || norm(h.value) === norm(v(1)));
     if (!head) fields[`rows.${n}.head`] = 'Unknown budget head.';
     const amount = Number(v(2) ?? 0);
     if (!Number.isFinite(amount) || Math.abs(amount) >= 1e13)
@@ -670,9 +682,9 @@ budgetRevisionExtrasRouter.post('/import', async (req, res) => {
   res.json({
     lines: lines.map((l) => ({
       ...l,
-      headLabel: headOf(l.head)?.label ?? l.head,
-      category: headOf(l.head)?.category ?? null,
-      categoryLabel: CATEGORY_LABELS[headOf(l.head)?.category ?? ''] ?? null,
+      headLabel: names.label(l.head),
+      category: names.head(l.head)?.category ?? null,
+      categoryLabel: CATEGORY_LABELS[names.head(l.head)?.category ?? ''] ?? null,
     })),
   });
 });

@@ -15,14 +15,8 @@ import { toJson } from '../../lib/serialize.js';
 import { z } from '../../lib/validation.js';
 import { uploadRoot } from '../files/service.js';
 import { todayDhaka } from '../weather/entries.js';
-import {
-  BUDGET_DEPARTMENTS,
-  BUDGET_HEADS,
-  CATEGORY_LABELS,
-  OTHER_COST_CENTERS,
-  headOf,
-  labelIn,
-} from './heads.js';
+import { type HeadBook, headBook, headProblem } from './headBook.js';
+import { BUDGET_DEPARTMENTS, CATEGORY_LABELS, OTHER_COST_CENTERS, labelIn } from './heads.js';
 import {
   ALLOCATION_METHODS,
   budgetSettings,
@@ -75,7 +69,8 @@ export function methodPercents(method: string, seasonal: number[]) {
 }
 
 const lineSchema = z.object({
-  head: oneOf(valuesOf(BUDGET_HEADS)),
+  // RP1-295: a head of the estate's year in Master Data → Budget Head (checked in `lineProblems`).
+  head: text(40),
   department: oneOf(valuesOf(BUDGET_DEPARTMENTS)),
   costCenter: text(26),
   annualAmount: num('Must be more than 0.')
@@ -119,8 +114,8 @@ export async function attachmentProblems(value: unknown): Promise<Record<string,
   return fields;
 }
 
-/** Labels of a budget's lines; cost centers that are divisions get the division name. */
-export async function labelLines(rows: Record<string, unknown>[]) {
+/** Labels of a budget's lines (heads from `book`, RP1-295); cost centers that are divisions get the division name. */
+export async function labelLines(rows: Record<string, unknown>[], book: HeadBook) {
   const ids = [
     ...new Set(
       rows
@@ -137,7 +132,7 @@ export async function labelLines(rows: Record<string, unknown>[]) {
   );
   return rows.map((r) => ({
     ...r,
-    headLabel: headOf(r.head)?.label ?? null,
+    headLabel: r.head ? book.label(r.head) : null,
     categoryLabel: CATEGORY_LABELS[String(r.category)] ?? null,
     departmentLabel: labelIn(BUDGET_DEPARTMENTS, r.department),
     costCenterLabel:
@@ -165,18 +160,30 @@ async function nextBudgetCode(financialYear: string) {
   return codeOf(numbering, year, max + 1);
 }
 
-/** Problems of the lines against the budget (category, cost center, %), by `lines.<i>.<field>`. */
-async function lineProblems(values: Record<string, unknown>, lines: Record<string, unknown>[]) {
+/**
+ * Problems of the lines against the budget (head of the estate's year, category, cost center, %), by
+ * `lines.<i>.<field>`. RP1-295: each line's category is set here from its head (`kept`: heads the saved budget
+ * already holds may be Inactive).
+ */
+async function lineProblems(
+  values: Record<string, unknown>,
+  lines: Record<string, unknown>[],
+  kept: Set<string>,
+) {
   const fields: Record<string, string> = {};
   const estate = typeof values.estate === 'string' ? values.estate : '';
+  const book = await headBook(estate, values.financialYear);
   const divisionIds = new Set(
     (await db.division.findMany({ where: { estate, deletedAt: null }, select: { id: true } })).map(
       (d) => d.id,
     ),
   );
   lines.forEach((l, i) => {
-    const head = headOf(l.head);
-    if (head && values.category !== 'BOTH' && head.category !== values.category)
+    const problem = headProblem(book, l.head, l.department, kept);
+    if (problem) fields[`lines.${i}.head`] = problem;
+    const head = book.head(l.head);
+    if (head) l.category = head.category;
+    if (head && !problem && values.category !== 'BOTH' && head.category !== values.category)
       fields[`lines.${i}.head`] =
         `${head.label} is ${head.category}; this budget is ${String(values.category)} only.`;
     if (
@@ -214,10 +221,11 @@ export const budgetsRouter = defineResource('/budgets', {
       schema: lineSchema,
       compute: (row) => ({
         ...row,
-        category: headOf(row.head)?.category ?? 'OPEX',
+        // Set from the head in `check` (RP1-295).
+        category: 'OPEX',
         monthAmounts: monthAmounts(Number(row.annualAmount), row.monthPercents as number[]),
       }),
-      decorate: (rows) => labelLines(rows),
+      decorate: async (rows, parent) => labelLines(rows, await headBook(parent.estate, parent.financialYear)),
     },
   ],
   orderBy: [{ financialYear: 'desc' }, { budgetCode: 'desc' }, { id: 'asc' }],
@@ -248,7 +256,14 @@ export const budgetsRouter = defineResource('/budgets', {
         fields.financialYear = `This estate already has a budget for ${fyLabel(fy)} (${other.budgetCode}).`;
     }
     Object.assign(fields, await attachmentProblems(values.attachments));
-    Object.assign(fields, await lineProblems(values, (rows?.lines ?? []) as Record<string, unknown>[]));
+    const kept = new Set(
+      id
+        ? (await db.budgetLine.findMany({ where: { budgetId: id }, select: { head: true } })).map(
+            (l) => l.head,
+          )
+        : [],
+    );
+    Object.assign(fields, await lineProblems(values, (rows?.lines ?? []) as Record<string, unknown>[], kept));
     return fields;
   },
   onCreate: async (values) => ({
@@ -438,7 +453,15 @@ const TEMPLATE_HEADERS = [
   ...MONTH_SHORT.map((m) => `${m} %`),
 ];
 
-budgetExtrasRouter.get('/import-template', async (_req, res) => {
+/** RP1-295 the Lists sheet holds the Active heads of `?budget=` (or `?estate=&financialYear=`). */
+budgetExtrasRouter.get('/import-template', async (req, res) => {
+  const budgetId = typeof req.query.budget === 'string' ? req.query.budget : '';
+  const owner = budgetId
+    ? await db.budget.findFirst({ where: { id: budgetId }, select: { estate: true, financialYear: true } })
+    : null;
+  const heads = (
+    await headBook(owner?.estate ?? req.query.estate, owner?.financialYear ?? req.query.financialYear)
+  ).heads.filter((h) => h.active);
   const book = new ExcelJS.Workbook();
   const sheet = book.addWorksheet('Budget Heads');
   sheet.addRow(TEMPLATE_HEADERS);
@@ -474,11 +497,11 @@ budgetExtrasRouter.get('/import-template', async (_req, res) => {
   const lists = book.addWorksheet('Lists');
   lists.addRow(['Budget Head', 'Category', 'Department', 'Division / Cost Center', 'Allocation Method']);
   lists.getRow(1).font = { bold: true };
-  const n = Math.max(BUDGET_HEADS.length, BUDGET_DEPARTMENTS.length);
+  const n = Math.max(heads.length, BUDGET_DEPARTMENTS.length);
   for (let i = 0; i < n; i++)
     lists.addRow([
-      BUDGET_HEADS[i]?.label ?? '',
-      BUDGET_HEADS[i]?.category ?? '',
+      heads[i]?.label ?? '',
+      heads[i]?.category ?? '',
       BUDGET_DEPARTMENTS[i]?.label ?? '',
       i === 0 ? 'All Divisions, a division name, Estate Office or Factory' : '',
       ALLOCATION_METHODS[i]?.label ?? '',
@@ -529,6 +552,7 @@ budgetExtrasRouter.post('/:id/import', async (req, res) => {
   const sheet = book.worksheets[0];
   if (!sheet) throw new AppError('VALIDATION', VALIDATION, { file: 'The file has no sheet.' });
   const settings = await budgetSettings();
+  const heads = await headBook(budget.estate, budget.financialYear);
   const divisions = await db.division.findMany({
     where: { estate: budget.estate, deletedAt: null },
     select: { id: true, divisionName: true },
@@ -540,8 +564,10 @@ budgetExtrasRouter.post('/:id/import', async (req, res) => {
     const v = (i: number) => cellValue(row.getCell(i).value);
     if ([1, 2, 3, 4].every((i) => norm(v(i)) === '')) return;
     const at = (k: string, m: string) => (fields[`rows.${n}.${k}`] ??= m);
-    const head = BUDGET_HEADS.find((h) => norm(h.label) === norm(v(1)) || norm(h.value) === norm(v(1)));
-    if (!head) at('head', 'Unknown budget head.');
+    const head = heads.heads.find(
+      (h) => h.active && (norm(h.label) === norm(v(1)) || norm(h.value) === norm(v(1))),
+    );
+    if (!head) at('head', 'Unknown budget head (not an Active head of this estate and year).');
     const department = BUDGET_DEPARTMENTS.find((d) =>
       [norm(d.label), norm(d.value), norm(d.label.replace(/ \(.*\)$/, ''))].includes(norm(v(2))),
     );
@@ -572,6 +598,8 @@ budgetExtrasRouter.post('/:id/import', async (req, res) => {
       else if (Math.abs(percents.reduce((s, p) => s + p, 0) - 100) > 0.01)
         at('monthPercents', 'The 12 monthly % must add up to 100.');
     }
+    if (head && department && !head.departments.includes(department.value))
+      at('department', `${head.label} is not used by ${department.label} (Master Data → Budget Head).`);
     if (head && budget.category !== 'BOTH' && head.category !== budget.category)
       at('head', `${head.label} is ${head.category}; this budget is ${budget.category} only.`);
     if (head && department && costCenter && method && amount > 0)

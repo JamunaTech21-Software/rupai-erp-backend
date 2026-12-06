@@ -14,7 +14,8 @@ import { defineResource } from '../../lib/resource.js';
 import { z } from '../../lib/validation.js';
 import { uploadRoot } from '../files/service.js';
 import { MONTH_SHORT, cellValue, labelLines, methodPercents, norm, round2 } from './budgets.js';
-import { BUDGET_DEPARTMENTS, OTHER_COST_CENTERS, headOf, labelIn } from './heads.js';
+import { type HeadBook, headBook } from './headBook.js';
+import { BUDGET_DEPARTMENTS, OTHER_COST_CENTERS, labelIn } from './heads.js';
 import { ALLOCATION_METHODS, budgetSettings, codeOf, fyLabel } from './settings.js';
 import { EDITABLE, STATUSES, registerWorkflowDoc, statusLabel, workflowView } from './workflow.js';
 import { budgetYearProblem } from '../master/yearLookup.js';
@@ -57,6 +58,8 @@ export function roundedSplit(amount: number, percents: number[], unit: number) {
 interface BLine {
   id: string;
   head: string;
+  /** RP1-295 from Master Data → Budget Head. */
+  headLabel: string;
   department: string;
   category: string;
   costCenter: string;
@@ -70,9 +73,11 @@ async function budgetWithLines(id: string) {
     include: { lines: { orderBy: { position: 'asc' } }, estateRef: { select: { estateName: true } } },
   });
   if (!b) return null;
+  const book = await headBook(b.estate, b.financialYear);
   const lines: BLine[] = b.lines.map((l) => ({
     id: l.id,
     head: l.head,
+    headLabel: book.label(l.head),
     department: l.department,
     category: l.category,
     costCenter: l.costCenter,
@@ -80,15 +85,18 @@ async function budgetWithLines(id: string) {
     monthAmounts: (l.monthAmounts as number[]).map(Number),
     allocationMethod: l.allocationMethod,
   }));
-  return { budget: b, lines };
+  return { budget: b, lines, book };
 }
 type Labelled = BLine & {
   headLabel: string | null;
   departmentLabel: string | null;
   costCenterLabel: string | null;
 };
-const withLabels = async (lines: BLine[]) =>
-  (await labelLines(lines.map((l) => ({ ...l })))) as unknown as Labelled[];
+const withLabels = async (b: { lines: BLine[]; book: HeadBook }) =>
+  (await labelLines(
+    b.lines.map((l) => ({ ...l })),
+    b.book,
+  )) as unknown as Labelled[];
 const inFilter = (l: BLine, department: string, category: string) =>
   (!department || l.department === department) && (category === 'ALL' || l.category === category);
 
@@ -133,7 +141,7 @@ function grid(
       head: view === 'HEAD' ? first.head : null,
       label:
         view === 'HEAD'
-          ? (headOf(first.head)?.label ?? first.head)
+          ? first.headLabel
           : (labelIn(BUDGET_DEPARTMENTS, first.department) ?? first.department),
       category: first.category,
       categoryLabel: first.category,
@@ -221,7 +229,7 @@ async function page(
   const { view, category, department, fields } = readFilters(q);
   if (Object.keys(fields).length) throw new AppError('VALIDATION', VALIDATION, fields);
   const settings = await budgetSettings();
-  const labelled = await withLabels(b.lines);
+  const labelled = await withLabels(b);
   return {
     budget: {
       id: b.budget.id,
@@ -336,7 +344,7 @@ export const budgetAllocationsRouter = defineResource('/budget-allocations', {
       schema: lineSchema,
       decorate: async (rows, parent) => {
         const b = await budgetWithLines(String(parent.budget));
-        const labelled = new Map((await withLabels(b?.lines ?? [])).map((l) => [String(l.id), l]));
+        const labelled = new Map((b ? await withLabels(b) : []).map((l) => [String(l.id), l]));
         return rows.map((r) => {
           const l = labelled.get(String(r.budgetLine));
           const m = (r.monthAmounts as number[]).map(Number);
@@ -750,7 +758,7 @@ const TEMPLATE = [
 budgetAllocationExtrasRouter.get('/import-template', async (req, res) => {
   const b = typeof req.query.budget === 'string' ? await budgetWithLines(req.query.budget) : null;
   if (!b) throw new AppError('VALIDATION', VALIDATION, { budget: 'Select an annual budget.' });
-  const labelled = await withLabels(b.lines);
+  const labelled = await withLabels(b);
   const book = new ExcelJS.Workbook();
   const sheet = book.addWorksheet('Monthly Allocation');
   sheet.addRow(TEMPLATE);
@@ -794,7 +802,7 @@ budgetAllocationExtrasRouter.post('/import', async (req, res) => {
   }
   const sheet = book.worksheets[0];
   if (!sheet) throw new AppError('VALIDATION', VALIDATION, { file: 'The file has no sheet.' });
-  const labelled = await withLabels(b.lines);
+  const labelled = await withLabels(b);
   const fields: Record<string, string> = {};
   const amounts = new Map<string, number[]>();
   sheet.eachRow((row, n) => {

@@ -1,7 +1,8 @@
 import { db } from '../../lib/db.js';
 import { AppError } from '../../lib/errors.js';
 import { round2 } from './budgets.js';
-import { BUDGET_DEPARTMENTS, OTHER_COST_CENTERS, headOf, labelIn } from './heads.js';
+import { headBook } from './headBook.js';
+import { BUDGET_DEPARTMENTS, OTHER_COST_CENTERS, labelIn } from './heads.js';
 import { budgetSettings, defaultYearFor, fyLabel } from './settings.js';
 import { monthsOf, rangeOf, yearByCode } from '../master/yearLookup.js';
 import { todayDhaka } from '../weather/entries.js';
@@ -88,6 +89,7 @@ export async function loadReport(query: Record<string, unknown>) {
     include: { lines: true },
   });
   const budget = budgets.find((b) => b.status === 'APPROVED') ?? null;
+  const book = await headBook(estate.id, fy);
   const latest = budgets[0] ?? null;
   const inFilter = (r: { department: string; costCenter: string; category: string }) =>
     (!department || r.department === department) &&
@@ -206,7 +208,7 @@ export async function loadReport(query: Record<string, unknown>) {
     view,
     used,
     levelOf,
-    headLabel: (h: string) => headOf(h)?.label ?? h,
+    headLabel: (h: string) => book.label(h),
   };
 }
 export type Report = Awaited<ReturnType<typeof loadReport>>;

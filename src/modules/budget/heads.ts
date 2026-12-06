@@ -1,11 +1,12 @@
 import { docsPaths } from '../../docs/openapi.js';
 import { db } from '../../lib/db.js';
 import { optionsRouter } from '../../lib/resource.js';
+import { anyHeadBook, headBook } from './headBook.js';
 import { plannedOf } from './planned.js';
 
 /**
- * RP1-242 B.2 Budget Heads and Sub Heads: a fixed list from the budget designs (decision 2026-11-26; no page, no
- * table), like the weather conditions. Each head has its category (OPEX / CAPEX) and a usual unit. Budget has its
+ * RP1-242 B.2 budget lists. RP1-295: Budget Heads and Sub Heads come from Master Data → Budget Head (RP1-294, per
+ * estate and financial year; `headBook.ts`) instead of the fixed list of 2026-11-26. Budget has its
  * own six departments, the ones the designs use (the Employees list is a different, HR one). Division / Cost
  * Center: the estate's divisions plus All Divisions, Estate Office and Factory.
  */
@@ -42,135 +43,49 @@ export const OTHER_COST_CENTERS: Option[] = [
   { value: 'FACTORY', label: 'Factory' },
 ];
 
-type Head = Option & { category: 'OPEX' | 'CAPEX'; unit: string | null; subHeads: Option[] };
-const sub = (prefix: string, labels: string[]): Option[] =>
-  labels.map((label) => ({
-    value: `${prefix}_${label
-      .toUpperCase()
-      .replace(/[^A-Z0-9]+/g, '_')
-      .replace(/^_|_$/g, '')}`,
-    label,
-  }));
-
-export const BUDGET_HEADS: Head[] = [
-  {
-    value: 'LABOUR_WAGES',
-    label: 'Labour & Wages',
-    category: 'OPEX',
-    unit: 'MAN_DAY',
-    subHeads: sub('LABOUR', ['Permanent Labour', 'Casual Labour', 'Overtime', 'Ration & Benefits']),
-  },
-  {
-    value: 'FERTILIZER',
-    label: 'Fertilizer',
-    category: 'OPEX',
-    unit: 'KG',
-    subHeads: sub('FERTILIZER', ['Urea', 'TSP', 'MOP', 'Zinc Sulphate', 'Dolomite']),
-  },
-  {
-    value: 'PESTICIDE',
-    label: 'Pesticide',
-    category: 'OPEX',
-    unit: 'LTR',
-    subHeads: sub('PESTICIDE', ['Insecticide', 'Fungicide', 'Herbicide']),
-  },
-  {
-    value: 'WEEDING_FIELD',
-    label: 'Weeding & Field Maintenance',
-    category: 'OPEX',
-    unit: null,
-    subHeads: sub('WEEDING', ['Manual Weeding', 'Chemical Weeding', 'Drain Cleaning']),
-  },
-  {
-    value: 'FUEL_TRANSPORT',
-    label: 'Fuel & Transport',
-    category: 'OPEX',
-    unit: 'LTR',
-    subHeads: sub('FUEL', ['Diesel', 'Petrol', 'Lubricants', 'Vehicle Hire']),
-  },
-  {
-    value: 'FACTORY_OPERATING',
-    label: 'Factory Operating',
-    category: 'OPEX',
-    unit: null,
-    subHeads: sub('FACTORY', ['Gas', 'Electricity', 'Packing Materials', 'Factory Consumables']),
-  },
-  {
-    value: 'REPAIR_MAINTENANCE',
-    label: 'Repair & Maintenance',
-    category: 'OPEX',
-    unit: null,
-    subHeads: sub('MAINT', [
-      'Machine Maintenance',
-      'Field Maintenance',
-      'Road & Drain Repair',
-      'Building Repair',
-    ]),
-  },
-  {
-    value: 'ADMINISTRATION',
-    label: 'Administration',
-    category: 'OPEX',
-    unit: null,
-    subHeads: sub('ADMIN', ['Office Expenses', 'Communication', 'Travel', 'Professional Fees']),
-  },
-  {
-    value: 'OTHERS',
-    label: 'Others',
-    category: 'OPEX',
-    unit: null,
-    subHeads: sub('OTHERS', ['Miscellaneous']),
-  },
-  {
-    value: 'PLANTATION_DEVELOPMENT',
-    label: 'Plantation Development',
-    category: 'CAPEX',
-    unit: null,
-    subHeads: sub('PLANTATION', ['New Planting', 'Infilling', 'Shade Trees', 'Nursery']),
-  },
-  {
-    value: 'MACHINERY_EQUIPMENT',
-    label: 'Machinery & Equipment',
-    category: 'CAPEX',
-    unit: 'NOS',
-    subHeads: sub('MACHINERY', ['Factory Machinery', 'Tractor & Vehicles', 'Irrigation Equipment']),
-  },
-  {
-    value: 'BUILDING_INFRASTRUCTURE',
-    label: 'Building & Infrastructure',
-    category: 'CAPEX',
-    unit: null,
-    subHeads: sub('BUILDING', ['Buildings', 'Roads & Bridges', 'Labour Housing']),
-  },
-  {
-    value: 'IT_EQUIPMENT',
-    label: 'IT Equipment',
-    category: 'CAPEX',
-    unit: 'NOS',
-    subHeads: sub('IT', ['Computers', 'Software', 'Network']),
-  },
-];
-
-export const headOf = (value: unknown) => BUDGET_HEADS.find((h) => h.value === value) ?? null;
-export const subHeadOf = (head: unknown, value: unknown) =>
-  headOf(head)?.subHeads.find((s) => s.value === value) ?? null;
 export const labelIn = (list: Option[], value: unknown) => list.find((o) => o.value === value)?.label ?? null;
 
 const numbered = <T extends object>(list: T[]) => list.map((o, i) => ({ id: i + 1, ...o }));
 const q = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
 
+/**
+ * RP1-295 Budget Head dropdown from Master Data → Budget Head: the Active heads of `?estate=&financialYear=` (or of
+ * `?budget=`'s estate + year), `?category=OPEX|CAPEX` (BOTH / ALL: both), `?department=` the heads allowed for it.
+ * RP1-283 with `?budget=`: only the heads the annual budget planned (for the department), with `plannedAmount`.
+ * With estate + year (no budget): `planned` marks the heads the estate's Approved budget planned for the department,
+ * listed first (Expense Entry). Without estate + year: every head name once (old pages until they send them).
+ */
 optionsRouter.get('/budget-heads', async (req, res) => {
   const category = q(req.query.category).toUpperCase();
-  let list = BUDGET_HEADS.filter((h) => !category || category === 'ALL' || h.category === category);
-  // RP1-283 with ?budget=: only the heads the annual budget planned (for ?department= when given).
   const budget = q(req.query.budget);
   const department = q(req.query.department);
+  const owner = budget
+    ? await db.budget.findFirst({ where: { id: budget }, select: { estate: true, financialYear: true } })
+    : null;
+  const estate = owner?.estate ?? q(req.query.estate);
+  const financialYear = owner?.financialYear ?? q(req.query.financialYear);
+  const book = estate && financialYear ? await headBook(estate, financialYear) : await anyHeadBook();
+  let list = book.heads.filter(
+    (h) =>
+      h.active &&
+      (category !== 'OPEX' && category !== 'CAPEX' ? true : h.category === category) &&
+      (!department || h.departments.includes(department)),
+  );
+  const mine = (l: { department: string }) => !department || l.department === department;
   let plannedAmount: ((head: string) => number) | null = null;
+  let planned: Set<string> | null = null;
   if (budget) {
     const p = await plannedOf(budget);
-    const mine = (l: { department: string }) => !department || l.department === department;
     list = list.filter((h) => p.lines.some((l) => mine(l) && l.head === h.value));
     plannedAmount = (head) => p.planned((l) => mine(l) && l.head === head);
+  } else if (estate && financialYear) {
+    const approved = await db.budget.findFirst({
+      where: { estate, financialYear, deletedAt: null, status: 'APPROVED' },
+      select: { lines: { select: { department: true, head: true } } },
+    });
+    planned = new Set((approved?.lines ?? []).filter(mine).map((l) => l.head));
+    const set = planned;
+    list = [...list.filter((h) => set.has(h.value)), ...list.filter((h) => !set.has(h.value))];
   }
   res.json(
     numbered(
@@ -179,20 +94,36 @@ optionsRouter.get('/budget-heads', async (req, res) => {
         label: h.label,
         category: h.category,
         categoryLabel: CATEGORY_LABELS[h.category],
+        departments: h.departments,
         defaultUnit: h.unit,
         defaultUnitLabel: labelIn(UNITS, h.unit),
         ...(plannedAmount ? { plannedAmount: plannedAmount(h.value) } : {}),
+        ...(planned ? { planned: planned.has(h.value) } : {}),
       })),
     ),
   );
 });
 
-optionsRouter.get('/budget-sub-heads', (req, res) => {
+/** RP1-295 the Active sub heads of `?head=` in `?estate=&financialYear=` (or `?budget=`'s); all heads' when no head. */
+optionsRouter.get('/budget-sub-heads', async (req, res) => {
   const head = q(req.query.head);
-  const list = head
-    ? (headOf(head)?.subHeads ?? []).map((s) => ({ ...s, head }))
-    : BUDGET_HEADS.flatMap((h) => h.subHeads.map((s) => ({ ...s, head: h.value })));
-  res.json(numbered(list));
+  const budget = q(req.query.budget);
+  const owner = budget
+    ? await db.budget.findFirst({ where: { id: budget }, select: { estate: true, financialYear: true } })
+    : null;
+  const estate = owner?.estate ?? q(req.query.estate);
+  const financialYear = owner?.financialYear ?? q(req.query.financialYear);
+  const book = estate && financialYear ? await headBook(estate, financialYear) : await anyHeadBook();
+  const heads = head ? book.heads.filter((h) => h.value === head) : book.heads.filter((h) => h.active);
+  res.json(
+    numbered(
+      heads.flatMap((h) =>
+        h.subHeads
+          .filter((s) => s.active)
+          .map((s) => ({ value: s.value, label: s.label, unit: s.unit, head: h.value })),
+      ),
+    ),
+  );
 });
 
 /** RP1-283 with ?budget=: only the departments the annual budget planned, with planned / allocated / remaining
@@ -265,14 +196,14 @@ docsPaths['/options/budget-heads'] = {
   get: {
     tags: ['Budget'],
     summary:
-      'Budget heads (?category=OPEX|CAPEX) with category and usual unit; ?budget=&department= only the planned ones with plannedAmount',
+      'RP1-295 Active heads of ?estate=&financialYear= (Master Data → Budget Head), ?category=OPEX|CAPEX|BOTH, ?department=; ?budget= only the planned ones with plannedAmount; with estate + year `planned` (planned first)',
     responses: { '200': { description: 'list' } },
   },
 };
 docsPaths['/options/budget-sub-heads'] = {
   get: {
     tags: ['Budget'],
-    summary: 'Sub heads of ?head= (all when left out)',
+    summary: 'Active sub heads of ?head= in ?estate=&financialYear= (or ?budget=)',
     responses: { '200': { description: 'list' } },
   },
 };

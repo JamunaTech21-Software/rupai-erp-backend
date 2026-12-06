@@ -5,7 +5,8 @@ import { db } from '../../lib/db.js';
 import { AppError } from '../../lib/errors.js';
 import { exportFormat, sendExport } from '../../lib/export.js';
 import { round2 } from './budgets.js';
-import { BUDGET_DEPARTMENTS, CATEGORY_LABELS, headOf, labelIn } from './heads.js';
+import { headBook } from './headBook.js';
+import { BUDGET_DEPARTMENTS, CATEGORY_LABELS, labelIn } from './heads.js';
 import { budgetSettings, defaultYearFor, fyLabel } from './settings.js';
 import { spending, spentOf } from './spending.js';
 import { statusLabel, workflowView } from './workflow.js';
@@ -120,9 +121,10 @@ async function build(query: Record<string, unknown>) {
     (l.monthAmounts as number[]).forEach((v, i) => (row.months[i] = (row.months[i] ?? 0) + Number(v)));
     byHead.set(l.head, row);
   }
+  const book = await headBook(estate.id, fy);
   const heads = [...byHead.values()].map((h) => ({
     head: h.head,
-    headLabel: headOf(h.head)?.label ?? h.head,
+    headLabel: book.label(h.head),
     category: h.category,
     categoryLabel: CATEGORY_LABELS[h.category] ?? h.category,
     annualAmount: round2(h.amount),
