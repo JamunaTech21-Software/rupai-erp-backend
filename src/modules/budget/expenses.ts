@@ -1,5 +1,12 @@
 import { Router } from 'express';
 
+import {
+  BUDGET_DEPARTMENTS,
+  departmentField,
+  departmentLabel,
+  departmentProblem,
+  isDepartment,
+} from './departments.js';
 import { docsPaths } from '../../docs/openapi.js';
 import { defineCustomWrite, paren, runCustomWrite, show } from '../../lib/approval.js';
 import { db } from '../../lib/db.js';
@@ -12,7 +19,7 @@ import { z } from '../../lib/validation.js';
 import { todayDhaka } from '../weather/entries.js';
 import { attachmentProblems, round2 } from './budgets.js';
 import { headBook, headProblem, subHeadProblem } from './headBook.js';
-import { BUDGET_DEPARTMENTS, CATEGORY_LABELS, OTHER_COST_CENTERS, labelIn } from './heads.js';
+import { CATEGORY_LABELS, OTHER_COST_CENTERS, labelIn } from './heads.js';
 import { budgetSettings, codeOf, financialYearOf, fyLabel } from './settings.js';
 import { currentYear, defaultYear, rangeOf, yearOfDate } from '../master/yearLookup.js';
 import { spending, spentOf } from './spending.js';
@@ -44,7 +51,7 @@ const isoDate = (v: unknown) =>
 const schema = z.object({
   expenseDate: reqDate(),
   estate: text(26),
-  department: oneOf(valuesOf(BUDGET_DEPARTMENTS)),
+  department: departmentField(),
   costCenter: z.preprocess(
     (v) => (v === undefined || v === null || v === '' ? 'ALL_DIVISIONS' : v),
     text(26),
@@ -138,7 +145,7 @@ export async function budgetControl(input: ControlInput) {
   } else if (!headBudget && s.requireBudgetCheck)
     problem = {
       field: 'head',
-      message: `${labelIn(BUDGET_DEPARTMENTS, input.department)} has no budget for ${book.label(input.head)} in ${budget.budgetCode}.`,
+      message: `${departmentLabel(input.department)} has no budget for ${book.label(input.head)} in ${budget.budgetCode}.`,
     };
   else if (s.enforceBudgetLimit && counts && headBudget && after > headBudget && after > ceiling)
     problem = {
@@ -286,14 +293,19 @@ export const budgetExpensesRouter = defineResource('/budget-expenses', {
       }
     }
     Object.assign(fields, await attachmentProblems(values.attachments));
+    let keptDepartment: string | undefined;
     if (id) {
       const before = await db.budgetExpense.findFirst({
         where: { id, deletedAt: null },
-        select: { paidDate: true },
+        select: { paidDate: true, department: true },
       });
+      keptDepartment = before?.department;
       if (before?.paidDate && values.type === 'COMMITMENT')
         fields.type = 'This commitment is already Paid: it stays an actual expense.';
     }
+    // RP1-305 an Inactive department only on an expense that already had it.
+    const deptIssue = departmentProblem(values.department, keptDepartment ? [keptDepartment] : []);
+    if (deptIssue) fields.department = deptIssue;
     if (!Object.keys(fields).length) {
       const c = await budgetControl({
         estate: String(values.estate),
@@ -331,7 +343,7 @@ export const budgetExpensesRouter = defineResource('/budget-expenses', {
     expenseDate: isoDate(row.expenseDate),
     paidDate: row.paidDate ? isoDate(row.paidDate) : null,
     financialYearLabel: fyLabel(String(row.financialYear)),
-    departmentLabel: labelIn(BUDGET_DEPARTMENTS, row.department),
+    departmentLabel: departmentLabel(row.department),
     categoryLabel: CATEGORY_LABELS[String(row.category)] ?? null,
     typeLabel: labelIn(TYPES, row.type),
     status: statusOf(row),
@@ -526,8 +538,7 @@ budgetExpenseExtrasRouter.get('/budget-check', async (req, res) => {
   const fields: Record<string, string> = {};
   if (!q('estate')) fields.estate = 'Select an estate.';
   if (!/^\d{4}-\d{2}-\d{2}$/.test(q('date'))) fields.date = 'Use the format YYYY-MM-DD.';
-  if (!valuesOf(BUDGET_DEPARTMENTS).includes(q('department')))
-    fields.department = 'Select a value from the list.';
+  if (!isDepartment(q('department'))) fields.department = 'Select a value from the list.';
   if (!q('head')) fields.head = 'Select a budget head.';
   const amount = q('amount') === '' ? 0 : Number(q('amount'));
   if (!(amount >= 0)) fields.amount = 'Must be 0 or more.';

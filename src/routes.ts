@@ -48,6 +48,8 @@ import {
   regulatoryAuthoritiesRouter,
   regulatoryAuthorityExtrasRouter,
 } from './modules/master/regulatoryAuthorities.js';
+import { reloadDepartments } from './modules/budget/departments.js';
+import { budgetDepartmentExtrasRouter, budgetDepartmentsRouter } from './modules/master/budgetDepartments.js';
 import { budgetHeadExtrasRouter, budgetHeadsRouter } from './modules/master/budgetHeads.js';
 import { financialYearExtrasRouter, financialYearsRouter } from './modules/master/financialYears.js';
 import { seasonExtrasRouter, seasonsRouter } from './modules/master/seasons.js';
@@ -109,10 +111,14 @@ api.use('/employees', employeeExtrasRouter, employeesRouter);
 api.use('/workers', workerImportRouter, workerExtrasRouter, workersRouter);
 api.use('/contractors', contractorExtrasRouter, contractorsRouter);
 
+// RP1-305 budget departments from Master Data → Department, fresh for every budget request.
+api.use(reloadDepartments);
+
 // RP1-K Master Data
 api.use('/seasons', seasonExtrasRouter, seasonsRouter);
 api.use('/financial-years', financialYearExtrasRouter, financialYearsRouter);
 api.use('/budget-heads', budgetHeadExtrasRouter, budgetHeadsRouter);
+api.use('/budget-departments', budgetDepartmentExtrasRouter, budgetDepartmentsRouter);
 api.use('/tea-grades', teaGradeExtrasRouter, teaGradesRouter);
 api.use('/tea-warehouses', teaWarehouseExtrasRouter, teaWarehousesRouter);
 api.use('/associations', associationExtrasRouter, associationsRouter);

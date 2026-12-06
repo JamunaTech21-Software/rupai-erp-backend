@@ -1,4 +1,5 @@
 import { docsPaths } from '../../docs/openapi.js';
+import { BUDGET_DEPARTMENTS, activeDepartments } from './departments.js';
 import { db } from '../../lib/db.js';
 import { optionsRouter } from '../../lib/resource.js';
 import { headBook } from './headBook.js';
@@ -7,7 +8,7 @@ import { plannedOf } from './planned.js';
 /**
  * RP1-242 B.2 budget lists. RP1-295: Budget Heads and Sub Heads come from Master Data → Budget Head (RP1-294 / RP1-299: one
  * common list; `headBook.ts`) instead of the fixed list of 2026-11-26. Budget has its
- * own six departments, the ones the designs use (the Employees list is a different, HR one). Division / Cost
+ * own departments (RP1-305: Master Data → Department, `departments.ts`; the Employees list is a different, HR one). Division / Cost
  * Center: the estate's divisions plus All Divisions, Estate Office and Factory.
  */
 type Option = { value: string; label: string };
@@ -16,15 +17,6 @@ export const CATEGORY_LABELS: Record<string, string> = {
   OPEX: 'OPEX (Operational)',
   CAPEX: 'CAPEX (Capital)',
 };
-
-export const BUDGET_DEPARTMENTS: Option[] = [
-  { value: 'AGRICULTURE', label: 'Agriculture (Field Operations)' },
-  { value: 'FACTORY', label: 'Factory' },
-  { value: 'HR_LABOUR', label: 'HR & Labour' },
-  { value: 'ENGINEERING', label: 'Engineering & Maintenance' },
-  { value: 'ADMINISTRATION', label: 'Administration' },
-  { value: 'ESTATE_OPERATIONS', label: 'Estate Operations' },
-];
 
 export const UNITS: Option[] = [
   { value: 'KG', label: 'Kg' },
@@ -116,11 +108,11 @@ optionsRouter.get('/budget-sub-heads', async (req, res) => {
   );
 });
 
-/** RP1-283 with ?budget=: only the departments the annual budget planned, with planned / allocated / remaining
+/** RP1-305 without ?budget=: the Active departments of Master Data → Department, in order. RP1-283 with ?budget=: only the departments the annual budget planned, with planned / allocated / remaining
  * (`exclude` = the department budget being edited). */
 optionsRouter.get('/budget-departments', async (req, res) => {
   const budget = q(req.query.budget);
-  if (!budget) return void res.json(numbered(BUDGET_DEPARTMENTS));
+  if (!budget) return void res.json(numbered(activeDepartments()));
   const p = await plannedOf(budget, q(req.query.exclude) || undefined);
   res.json(
     numbered(

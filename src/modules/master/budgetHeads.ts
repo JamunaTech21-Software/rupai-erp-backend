@@ -1,12 +1,20 @@
 import { Router } from 'express';
 
+import {
+  BUDGET_DEPARTMENTS,
+  departmentLabel,
+  departmentProblem,
+  isDepartment,
+} from '../budget/departments.js';
 import { docsPaths } from '../../docs/openapi.js';
-import { paren, show } from '../../lib/approval.js';
+import { defineCustomWrite, paren, runCustomWrite, show } from '../../lib/approval.js';
 import { db } from '../../lib/db.js';
-import { int, list, oneOf, optOneOf, optText, text } from '../../lib/fields.js';
-import { defineResource, optionsRouter } from '../../lib/resource.js';
+import { AppError } from '../../lib/errors.js';
+import { list, oneOf, optOneOf, optText, text } from '../../lib/fields.js';
+import { writeHistory } from '../../lib/history.js';
+import { currentUserId, defineResource, optionsRouter } from '../../lib/resource.js';
 import { z } from '../../lib/validation.js';
-import { BUDGET_DEPARTMENTS, UNITS } from '../budget/heads.js';
+import { UNITS } from '../budget/heads.js';
 
 /**
  * RP1-294 / RP1-299 Budget Head (Master Data; no design, decision 2026-12-06): `/budget-heads`. One common list of
@@ -14,6 +22,7 @@ import { BUDGET_DEPARTMENTS, UNITS } from '../budget/heads.js';
  * of RP1-242. Code unique (deleted rows too); OPEX or CAPEX; the budget departments that may use it. A head used by
  * any budget record cannot be deleted (make it Inactive) and its code and category lock; a used sub head cannot be
  * removed.
+ * RP1-303: the order is set by drag and drop (`PUT /budget-heads/order`), not typed: a new head goes to the end.
  */
 const CATEGORIES = [
   { value: 'OPEX', label: 'OPEX (Operational)' },
@@ -35,7 +44,6 @@ const schema = z.object({
   category: oneOf(valuesOf(CATEGORIES)),
   departments: list().refine((l) => l.length > 0, 'Select at least one department.'),
   unit: optOneOf(valuesOf(UNITS)),
-  sortOrder: int('Must be 0 or more.'),
   status: oneOf(valuesOf(STATUSES)),
   description: optText(500),
 });
@@ -129,7 +137,7 @@ async function usedSubHeads(head: string) {
 }
 
 const departmentLabels = (v: unknown) =>
-  Array.isArray(v) ? v.map((d) => labelOf(BUDGET_DEPARTMENTS, d) ?? String(d)) : [];
+  Array.isArray(v) ? v.map((d) => departmentLabel(d) ?? String(d)) : [];
 
 export const budgetHeadsRouter = defineResource('/budget-heads', {
   name: 'budgetHead',
@@ -151,13 +159,25 @@ export const budgetHeadsRouter = defineResource('/budget-heads', {
   unique: ['code'],
   children: [{ key: 'subHeads', model: 'budgetSubHead', parentKey: 'headId', schema: subHeadSchema }],
   orderBy: [{ sortOrder: 'asc' }, { code: 'asc' }],
+  onCreate: async () => {
+    const last = await db.budgetHead.aggregate({ _max: { sortOrder: true } });
+    return { sortOrder: (last._max.sortOrder ?? 0) + 1 };
+  },
   check: async (values, id, rows) => {
     const fields: Record<string, string> = {};
     const code = String(values.code);
     const departments = (values.departments as string[] | undefined) ?? [];
-    if (departments.some((d) => !BUDGET_DEPARTMENTS.some((o) => o.value === d)))
-      fields.departments = 'Select departments from the list.';
+    if (departments.some((d) => !isDepartment(d))) fields.departments = 'Select departments from the list.';
     else if (new Set(departments).size !== departments.length) fields.departments = 'Each department once.';
+    else {
+      // RP1-305 an Inactive department only when the head already had it.
+      const saved = id
+        ? await db.budgetHead.findUnique({ where: { id }, select: { departments: true } })
+        : null;
+      const had = Array.isArray(saved?.departments) ? (saved.departments as string[]) : [];
+      const inactive = departments.map((d) => departmentProblem(d, had)).find(Boolean);
+      if (inactive) fields.departments = inactive;
+    }
     // Unique in the table, deleted rows included.
     const same = await db.budgetHead.findFirst({
       where: { code, ...(id ? { NOT: { id } } : {}) },
@@ -271,6 +291,76 @@ export const budgetHeadsRouter = defineResource('/budget-heads', {
 
 export const budgetHeadExtrasRouter = Router();
 
+// ---- RP1-303 drag and drop order: one approval like an edit -------------------------------------------------
+
+const orderWrite = defineCustomWrite({
+  key: 'budgetHead.order',
+  module: 'master',
+  resource: 'budgetHead',
+  page: 'Budget Head',
+  plan: async ({ body }) => {
+    const ids = (body as { ids?: unknown } | null)?.ids;
+    const heads = await db.budgetHead.findMany({
+      where: { deletedAt: null },
+      select: { id: true, code: true, sortOrder: true },
+      orderBy: [{ sortOrder: 'asc' }, { code: 'asc' }],
+    });
+    const refuse = (message: string) => {
+      throw new AppError('VALIDATION', message, { ids: message });
+    };
+    if (!Array.isArray(ids) || ids.some((i) => typeof i !== 'string'))
+      refuse('Send ids: every budget head id in the new order.');
+    const list = ids as string[];
+    if (new Set(list).size !== list.length) refuse('Each budget head once.');
+    const known = new Set(heads.map((h) => h.id));
+    if (list.some((i) => !known.has(i)))
+      refuse('Some ids are not budget heads (or were deleted). Reload the list.');
+    if (list.length !== heads.length) refuse('Send every budget head: the list changed, reload it.');
+    const byId = new Map(heads.map((h) => [h.id, h]));
+    const codes = list.map((i) => byId.get(i)?.code ?? i);
+    const unchanged = list.every((id, i) => byId.get(id)?.sortOrder === i + 1);
+    const oldData = heads.map((h) => ({ id: h.id, sortOrder: h.sortOrder }));
+    return {
+      recordId: 'order',
+      summary: `new order: ${codes.join(', ')}`,
+      oldData,
+      newData: { order: codes },
+      unchanged,
+      run: async (tx, userId, approvalId) => {
+        for (const [i, id] of list.entries())
+          if (byId.get(id)?.sortOrder !== i + 1)
+            await tx.budgetHead.update({ where: { id }, data: { sortOrder: i + 1, updatedBy: userId } });
+        await writeHistory(tx, {
+          resource: 'budgetHead',
+          recordId: 'order',
+          action: 'update',
+          oldData: { order: heads.map((h) => h.code) },
+          newData: { order: codes },
+          userId,
+          approvalId,
+        });
+      },
+    };
+  },
+});
+
+/** RP1-303 `{ ids: [...] }` every live head id in the new order → sort order 1..n. */
+budgetHeadExtrasRouter.put('/order', async (req, res) => {
+  const { queued } = await runCustomWrite(
+    orderWrite,
+    { params: {}, body: req.body as unknown, action: 'update' },
+    currentUserId(req),
+  );
+  if (queued) return void res.status(202).json(queued);
+  res.json(
+    await db.budgetHead.findMany({
+      where: { deletedAt: null },
+      select: { id: true, code: true, name: true, sortOrder: true },
+      orderBy: [{ sortOrder: 'asc' }, { code: 'asc' }],
+    }),
+  );
+});
+
 budgetHeadExtrasRouter.get('/filter-options', (_req, res) => {
   const numbered = <T extends object>(l: T[]) => l.map((o, i) => ({ id: i + 1, ...o }));
   res.json({
@@ -318,6 +408,16 @@ optionsRouter.get('/budget-head-list', async (req, res) => {
 const doc = (summary: string) => ({
   get: { tags: ['Budget Head'], summary, responses: { '200': { description: 'ok' } } },
 });
+docsPaths['/budget-heads/order'] = {
+  put: {
+    tags: ['Budget Head'],
+    summary: 'RP1-303 { ids } every budget head id in the new order (drag and drop)',
+    responses: {
+      '200': { description: 'heads in the new order' },
+      '202': { description: 'queued for approval' },
+    },
+  },
+};
 docsPaths['/budget-heads/filter-options'] = doc('Categories, statuses, departments and units');
 docsPaths['/options/budget-head-list'] = doc(
   '?category=&department= → Active heads with Active sub heads (common list)',

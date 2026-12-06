@@ -1452,6 +1452,27 @@ model BudgetHead {
   @@map("budget_heads")
 }
 
+/// RP1-305 Master Data → Department: the budget departments (a separate list from the HR departments of
+/// Employees). Budget records store `code`, so a code never changes once used. Order by drag and drop.
+model BudgetDepartment {
+  id          String    @id @db.Char(26)
+  code        String    @unique @db.VarChar(30)
+  name        String    @db.VarChar(120)
+  sortOrder   Int       @default(0) @map("sort_order")
+  /// ACTIVE | INACTIVE
+  status      String    @default("ACTIVE") @db.VarChar(10)
+  description String?   @db.Text
+  createdAt   DateTime  @default(now()) @map("created_at")
+  createdBy   String    @map("created_by") @db.Char(26)
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+  updatedBy   String    @map("updated_by") @db.Char(26)
+  deletedAt   DateTime? @map("deleted_at")
+  deletedBy   String?   @map("deleted_by") @db.Char(26)
+
+  @@index([deletedAt, sortOrder])
+  @@map("budget_departments")
+}
+
 /// RP1-294 a sub head of a Budget Head.
 model BudgetSubHead {
   id       String  @id @db.Char(26)

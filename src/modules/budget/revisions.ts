@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 
+import { BUDGET_DEPARTMENTS, departmentLabel, departmentField } from './departments.js';
 import ExcelJS from 'exceljs';
 import { Router } from 'express';
 
@@ -22,7 +23,7 @@ import {
   round2,
 } from './budgets.js';
 import { headBook, headProblem } from './headBook.js';
-import { BUDGET_DEPARTMENTS, CATEGORY_LABELS, labelIn } from './heads.js';
+import { CATEGORY_LABELS, labelIn } from './heads.js';
 import { changeHead, nextPosition } from './headChanges.js';
 import { budgetSettings, codeOf, fyLabel } from './settings.js';
 import { spending, spentOf } from './spending.js';
@@ -64,7 +65,7 @@ const lineSchema = z.object({
 });
 const schema = z.object({
   budget: ref(),
-  department: oneOf(valuesOf(BUDGET_DEPARTMENTS)),
+  department: departmentField(),
   category: oneOf(valuesOf(CATEGORIES)),
   revisionType: oneOf(valuesOf(TYPES)),
   title: text(150),
@@ -228,7 +229,7 @@ async function impact(
     },
     comparison: {
       department,
-      departmentLabel: labelIn(BUDGET_DEPARTMENTS, department),
+      departmentLabel: departmentLabel(department),
       originalApprovedBudget: originalApproved,
       totalPreviousRevision: previous,
       currentRevision: totalRevision,
@@ -365,7 +366,7 @@ export const budgetRevisionsRouter = defineResource('/budget-revisions', {
   extend: (row) => ({
     revisionDate: isoDate(row.revisionDate),
     financialYearLabel: fyLabel(String(row.financialYear)),
-    departmentLabel: labelIn(BUDGET_DEPARTMENTS, row.department),
+    departmentLabel: departmentLabel(row.department),
     categoryLabel: labelIn(CATEGORIES, row.category),
     revisionTypeLabel: labelIn(TYPES, row.revisionType),
     statusLabel: statusLabel(row.status),
@@ -569,7 +570,7 @@ budgetRevisionExtrasRouter.get('/department-heads', async (req, res) => {
 
 const previewSchema = z.object({
   budget: ref(),
-  department: oneOf(valuesOf(BUDGET_DEPARTMENTS)),
+  department: departmentField(),
   category: oneOf(valuesOf(CATEGORIES)),
   revisionType: oneOf(valuesOf(TYPES)),
   lines: z.array(lineSchema).max(200),

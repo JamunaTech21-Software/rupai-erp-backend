@@ -1,5 +1,6 @@
 import { db } from '../../lib/db.js';
-import { BUDGET_DEPARTMENTS, CATEGORY_LABELS, labelIn } from './heads.js';
+import { departmentLabel } from './departments.js';
+import { CATEGORY_LABELS } from './heads.js';
 
 /**
  * RP1-295 / RP1-299 the Budget Heads (Master Data → Budget Head: one common list for every estate and financial
@@ -72,7 +73,7 @@ export function headProblem(book: HeadBook, code: unknown, department?: unknown,
     return `${text(code)} is not a budget head. Add it in Master Data → Budget Head.`;
   if (!h.active && !kept?.has(h.value)) return `${h.label} is Inactive in Master Data → Budget Head.`;
   if (typeof department === 'string' && department && !h.departments.includes(department))
-    return `${h.label} is not used by ${labelIn(BUDGET_DEPARTMENTS, department) ?? department} (Master Data → Budget Head).`;
+    return `${h.label} is not used by ${departmentLabel(department) ?? department} (Master Data → Budget Head).`;
   return undefined;
 }
 

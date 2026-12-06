@@ -1,5 +1,6 @@
 import { Router } from 'express';
 
+import { BUDGET_DEPARTMENTS, departmentLabel, isDepartment } from './departments.js';
 import { docsPaths } from '../../docs/openapi.js';
 import { db } from '../../lib/db.js';
 import { AppError, notFound } from '../../lib/errors.js';
@@ -7,7 +8,7 @@ import { currentUserId } from '../../lib/resource.js';
 import { describe } from '../files/service.js';
 import { round2 } from './budgets.js';
 import { headBook } from './headBook.js';
-import { BUDGET_DEPARTMENTS, CATEGORY_LABELS, labelIn } from './heads.js';
+import { CATEGORY_LABELS } from './heads.js';
 import { defaultYearFor, fyLabel } from './settings.js';
 import { todayDhaka } from '../weather/entries.js';
 import { approveDoc, statusLabel, workflowView } from './workflow.js';
@@ -180,8 +181,7 @@ function readQuery(q: Record<string, unknown>) {
   const type = s('type').toUpperCase() === 'ALL' ? '' : s('type').toUpperCase();
   if (type && !REQUEST_TYPES.some((x) => x.value === type)) fields.type = 'Select a value from the list.';
   const department = s('department') === 'ALL' ? '' : s('department');
-  if (department && !BUDGET_DEPARTMENTS.some((d) => d.value === department))
-    fields.department = 'Select a value from the list.';
+  if (department && !isDepartment(department)) fields.department = 'Select a value from the list.';
   const financialYear = s('financialYear');
   if (financialYear && !/^\d{4}-\d{4}$/.test(financialYear))
     fields.financialYear = 'Select a financial year from the list.';
@@ -296,7 +296,7 @@ budgetApprovalsRouter.get('/', async (req, res) => {
       estateName: estates.get(r.estate) ?? null,
       department: r.department,
       departmentLabel: r.department
-        ? labelIn(BUDGET_DEPARTMENTS, r.department)
+        ? departmentLabel(r.department)
         : r.departments.length > 1
           ? 'All Departments'
           : null,
@@ -387,7 +387,7 @@ budgetApprovalsRouter.get('/:docType/:id', async (req, res) => {
       amount: total,
       opex: sum(b.lines.filter((l) => l.category === 'OPEX').map((l) => Number(l.annualAmount))),
       capex: sum(b.lines.filter((l) => l.category === 'CAPEX').map((l) => Number(l.annualAmount))),
-      departments: [...new Set(b.lines.map((l) => labelIn(BUDGET_DEPARTMENTS, l.department)))],
+      departments: [...new Set(b.lines.map((l) => departmentLabel(l.department)))],
       totalBudgetHeads: new Set(b.lines.map((l) => l.head)).size,
       justification: b.remarks,
       attachments: await files(b.attachments),
@@ -406,7 +406,7 @@ budgetApprovalsRouter.get('/:docType/:id', async (req, res) => {
       estateName: await estateName(b.estate),
       financialYearLabel: fyLabel(b.financialYear),
       department: b.department,
-      departmentLabel: labelIn(BUDGET_DEPARTMENTS, b.department),
+      departmentLabel: departmentLabel(b.department),
       budgetCategory: b.category,
       budgetCategoryLabel: CATEGORY_LABELS[b.category] ?? b.category,
       amount: sum(b.lines.map((l) => Number(l.annualAmount))),
@@ -448,7 +448,7 @@ budgetApprovalsRouter.get('/:docType/:id', async (req, res) => {
       estateName: await estateName(r.estate),
       financialYearLabel: fyLabel(r.financialYear),
       department: r.department,
-      departmentLabel: labelIn(BUDGET_DEPARTMENTS, r.department),
+      departmentLabel: departmentLabel(r.department),
       budgetCategory: r.category,
       budgetCategoryLabel: CATEGORY_LABELS[r.category] ?? r.category,
       revisionType: r.revisionType,
@@ -482,7 +482,7 @@ budgetApprovalsRouter.get('/:docType/:id', async (req, res) => {
       estateName: await estateName(r.estate),
       financialYearLabel: fyLabel(r.financialYear),
       department: r.department,
-      departmentLabel: labelIn(BUDGET_DEPARTMENTS, r.department),
+      departmentLabel: departmentLabel(r.department),
       transferTypeLabel: 'Within Department',
       amount: sum(r.lines.map((l) => Number(l.amount))),
       lines: r.lines
