@@ -1,7 +1,6 @@
 import type { Tx } from '../../lib/history.js';
 import { newId } from '../../lib/ids.js';
 import { methodPercents, monthAmounts, round2 } from './budgets.js';
-import { headOf } from './heads.js';
 import { budgetSettings } from './settings.js';
 
 /** A budget line as read with `include: { lines: true }`. */
@@ -26,7 +25,8 @@ export async function changeHead(
   department: string,
   head: string,
   delta: number,
-  fallbackCategory: string,
+  /** The head's category (RP1-295: the caller reads it from Master Data → Budget Head). */
+  category: string,
   position: number,
 ) {
   if (!delta) return position;
@@ -40,7 +40,7 @@ export async function changeHead(
         budgetId: budget.id,
         position,
         head,
-        category: headOf(head)?.category ?? fallbackCategory,
+        category,
         department,
         costCenter: 'ALL_DIVISIONS',
         annualAmount: delta,

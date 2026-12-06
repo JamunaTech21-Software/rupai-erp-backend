@@ -6,7 +6,8 @@ import { AppError, notFound } from '../../lib/errors.js';
 import { currentUserId } from '../../lib/resource.js';
 import { describe } from '../files/service.js';
 import { round2 } from './budgets.js';
-import { BUDGET_DEPARTMENTS, CATEGORY_LABELS, headOf, labelIn } from './heads.js';
+import { headBook } from './headBook.js';
+import { BUDGET_DEPARTMENTS, CATEGORY_LABELS, labelIn } from './heads.js';
 import { defaultYearFor, fyLabel } from './settings.js';
 import { todayDhaka } from '../weather/entries.js';
 import { approveDoc, statusLabel, workflowView } from './workflow.js';
@@ -429,6 +430,7 @@ budgetApprovalsRouter.get('/:docType/:id', async (req, res) => {
     });
     if (!r) throw notFound('Budget revision');
     row = r;
+    const book = await headBook(r.estate, r.financialYear);
     const change = sum(r.lines.map((l) => Number(l.revisionAmount)));
     const heads = new Set(r.lines.map((l) => l.head));
     const current = sum(
@@ -461,7 +463,7 @@ budgetApprovalsRouter.get('/:docType/:id', async (req, res) => {
         .sort((a, b) => a.position - b.position)
         .map((l) => ({
           head: l.head,
-          headLabel: headOf(l.head)?.label ?? l.head,
+          headLabel: book.label(l.head),
           revisionAmount: Number(l.revisionAmount),
           remarks: l.remarks,
         })),
@@ -473,6 +475,7 @@ budgetApprovalsRouter.get('/:docType/:id', async (req, res) => {
     const r = await db.budgetTransfer.findFirst({ where: { id, deletedAt: null }, include: { lines: true } });
     if (!r) throw notFound('Budget transfer');
     row = r;
+    const book = await headBook(r.estate, r.financialYear);
     details = {
       requestCode: r.code,
       title: r.title,
@@ -485,8 +488,8 @@ budgetApprovalsRouter.get('/:docType/:id', async (req, res) => {
       lines: r.lines
         .sort((a, b) => a.position - b.position)
         .map((l) => ({
-          fromHeadLabel: headOf(l.fromHead)?.label ?? l.fromHead,
-          toHeadLabel: headOf(l.toHead)?.label ?? l.toHead,
+          fromHeadLabel: book.label(l.fromHead),
+          toHeadLabel: book.label(l.toHead),
           amount: Number(l.amount),
           remarks: l.remarks,
         })),

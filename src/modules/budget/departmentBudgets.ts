@@ -22,16 +22,8 @@ import {
   norm,
   round2,
 } from './budgets.js';
-import {
-  BUDGET_DEPARTMENTS,
-  BUDGET_HEADS,
-  CATEGORY_LABELS,
-  OTHER_COST_CENTERS,
-  UNITS,
-  headOf,
-  labelIn,
-  subHeadOf,
-} from './heads.js';
+import { bookOfBudget, headBook, headProblem, subHeadProblem } from './headBook.js';
+import { BUDGET_DEPARTMENTS, CATEGORY_LABELS, OTHER_COST_CENTERS, UNITS, labelIn } from './heads.js';
 import { ALLOCATION_METHODS, budgetSettings, codeOf, fyLabel } from './settings.js';
 import { EDITABLE, STATUSES, registerWorkflowDoc, statusLabel, workflowView } from './workflow.js';
 import { budgetYearProblem } from '../master/yearLookup.js';
@@ -55,7 +47,8 @@ const OTHERS = valuesOf(OTHER_COST_CENTERS);
 const numbered = <T extends object>(l: T[]) => l.map((o, i) => ({ id: i + 1, ...o }));
 
 const lineSchema = z.object({
-  head: oneOf(valuesOf(BUDGET_HEADS)),
+  // RP1-295: a head of the annual budget's estate + year in Master Data → Budget Head (checked in `check`).
+  head: text(40),
   subHead: optText(60),
   unit: optOneOf(valuesOf(UNITS)),
   annualAmount: num('Must be more than 0.')
@@ -146,16 +139,18 @@ async function nextCode(financialYear: string) {
   return codeOf(n, year, max + 1);
 }
 
-const lineLabels = (rows: Record<string, unknown>[]) =>
-  rows.map((r) => ({
+const lineLabels = async (rows: Record<string, unknown>[], parent: Record<string, unknown>) => {
+  const book = await headBook(parent.estate, parent.financialYear);
+  return rows.map((r) => ({
     ...r,
-    headLabel: headOf(r.head)?.label ?? null,
-    category: headOf(r.head)?.category ?? null,
-    categoryLabel: CATEGORY_LABELS[headOf(r.head)?.category ?? ''] ?? null,
-    subHeadLabel: subHeadOf(r.head, r.subHead)?.label ?? null,
+    headLabel: r.head ? book.label(r.head) : null,
+    category: book.head(r.head)?.category ?? null,
+    categoryLabel: CATEGORY_LABELS[book.head(r.head)?.category ?? ''] ?? null,
+    subHeadLabel: book.subLabel(r.head, r.subHead),
     unitLabel: labelIn(UNITS, r.unit),
     allocationMethodLabel: labelIn(ALLOCATION_METHODS, r.allocationMethod),
   }));
+};
 
 export const departmentBudgetsRouter = defineResource('/department-budgets', {
   name: 'departmentBudget',
@@ -220,9 +215,21 @@ export const departmentBudgetsRouter = defineResource('/department-budgets', {
         fields.costCenter = 'Select a division of this estate or another cost center from the list.';
     }
     Object.assign(fields, await attachmentProblems(values.attachments));
+    // RP1-295 heads of the annual budget's estate + year; heads and sub heads the saved one holds may be Inactive.
+    const book = await bookOfBudget(values.budget);
+    const saved = id
+      ? await db.departmentBudgetLine.findMany({
+          where: { departmentBudgetId: id },
+          select: { head: true, subHead: true },
+        })
+      : [];
+    const keptHeads = new Set(saved.map((l) => l.head));
+    const keptSubs = new Set(saved.map((l) => `${l.head}|${l.subHead ?? ''}`));
     ((rows?.lines ?? []) as Record<string, unknown>[]).forEach((l, i) => {
-      const head = headOf(l.head);
-      if (head && head.category !== values.category)
+      const problem = annual ? headProblem(book, l.head, values.department, keptHeads) : undefined;
+      const head = problem ? null : book.head(l.head);
+      if (problem) fields[`lines.${i}.head`] = problem;
+      else if (head && head.category !== values.category)
         fields[`lines.${i}.head`] =
           `${head.label} is ${head.category}; this budget is ${String(values.category)}.`;
       else if (
@@ -233,8 +240,8 @@ export const departmentBudgetsRouter = defineResource('/department-budgets', {
       )
         fields[`lines.${i}.head`] =
           `This head is not planned for ${departmentLabel} in ${annual.budgetCode}.`;
-      if (l.subHead !== null && l.subHead !== undefined && !subHeadOf(l.head, l.subHead))
-        fields[`lines.${i}.subHead`] = 'Select a sub head of this budget head.';
+      const subIssue = head ? subHeadProblem(book, l.head, l.subHead, keptSubs) : undefined;
+      if (subIssue) fields[`lines.${i}.subHead`] = subIssue;
       const sum = ((l.monthPercents ?? []) as number[]).reduce((s, p) => s + p, 0);
       if (Math.abs(sum - 100) > 0.01)
         fields[`lines.${i}.monthPercents`] = `The 12 monthly % must add up to 100 (now ${round2(sum)}).`;
@@ -542,6 +549,7 @@ departmentBudgetExtrasRouter.post('/import', async (req, res) => {
     where: { estate: annual.estate, deletedAt: null },
     select: { id: true, divisionName: true },
   });
+  const heads = await headBook(annual.estate, annual.financialYear);
   const inBudget = new Set(annual.lines.map((l) => l.department));
   const fields: Record<string, string> = {};
   const groups = new Map<
@@ -565,12 +573,16 @@ departmentBudgetExtrasRouter.post('/import', async (req, res) => {
       divisions.find((d) => norm(d.divisionName) === ccText)?.id;
     if (!costCenter)
       at('costCenter', 'Use All Divisions, a division of this estate, Estate Office or Factory.');
-    const head = BUDGET_HEADS.find((h) => norm(h.label) === norm(v(3)) || norm(h.value) === norm(v(3)));
-    if (!head) at('head', 'Unknown budget head.');
+    const head = heads.heads.find(
+      (h) => h.active && (norm(h.label) === norm(v(3)) || norm(h.value) === norm(v(3))),
+    );
+    if (!head) at('head', 'Unknown budget head (not an Active head of this estate and year).');
+    else if (dept && !head.departments.includes(dept.value))
+      at('head', `${head.label} is not used by ${dept.label} (Master Data → Budget Head).`);
     const subText = norm(v(4));
     const sub =
       head && subText
-        ? head.subHeads.find((x) => norm(x.label) === subText || norm(x.value) === subText)
+        ? head.subHeads.find((x) => x.active && (norm(x.label) === subText || norm(x.value) === subText))
         : null;
     if (head && subText && !sub) at('subHead', `Not a sub head of ${head.label}.`);
     const unitText = norm(v(5));
