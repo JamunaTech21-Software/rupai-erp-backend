@@ -89,7 +89,11 @@ const budgetSchema = z.object({
   budgetName: text(150),
   financialYear: text(9).regex(/^\d{4}-\d{4}$/, 'Select a financial year from the list.'),
   estate: ref(),
-  budgetType: oneOf(valuesOf(BUDGET_TYPES)),
+  // RP1-301: one value only (Annual); left out → Annual.
+  budgetType: z.preprocess(
+    (v) => (v === undefined || v === null || v === '' ? 'ANNUAL' : v),
+    oneOf(valuesOf(BUDGET_TYPES)),
+  ),
   category: oneOf(valuesOf(BUDGET_CATEGORIES)),
   preparationDate: reqDate(),
   remarks: longText(),
