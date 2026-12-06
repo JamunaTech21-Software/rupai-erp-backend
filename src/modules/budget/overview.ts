@@ -121,7 +121,7 @@ async function build(query: Record<string, unknown>) {
     (l.monthAmounts as number[]).forEach((v, i) => (row.months[i] = (row.months[i] ?? 0) + Number(v)));
     byHead.set(l.head, row);
   }
-  const book = await headBook(estate.id, fy);
+  const book = await headBook();
   const heads = [...byHead.values()].map((h) => ({
     head: h.head,
     headLabel: book.label(h.head),

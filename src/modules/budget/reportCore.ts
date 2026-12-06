@@ -89,7 +89,7 @@ export async function loadReport(query: Record<string, unknown>) {
     include: { lines: true },
   });
   const budget = budgets.find((b) => b.status === 'APPROVED') ?? null;
-  const book = await headBook(estate.id, fy);
+  const book = await headBook();
   const latest = budgets[0] ?? null;
   const inFilter = (r: { department: string; costCenter: string; category: string }) =>
     (!department || r.department === department) &&

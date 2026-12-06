@@ -11,7 +11,7 @@ import { toJson } from '../../lib/serialize.js';
 import { z } from '../../lib/validation.js';
 import { todayDhaka } from '../weather/entries.js';
 import { attachmentProblems, round2 } from './budgets.js';
-import { headBook, headBooks, headProblem, subHeadProblem } from './headBook.js';
+import { headBook, headProblem, subHeadProblem } from './headBook.js';
 import { BUDGET_DEPARTMENTS, CATEGORY_LABELS, OTHER_COST_CENTERS, labelIn } from './heads.js';
 import { budgetSettings, codeOf, financialYearOf, fyLabel } from './settings.js';
 import { currentYear, defaultYear, rangeOf, yearOfDate } from '../master/yearLookup.js';
@@ -49,7 +49,7 @@ const schema = z.object({
     (v) => (v === undefined || v === null || v === '' ? 'ALL_DIVISIONS' : v),
     text(26),
   ),
-  // RP1-295: a head of the estate's year (of the Expense Date) in Master Data → Budget Head (Budget Control).
+  // RP1-295: a head in Master Data → Budget Head (RP1-299: common list) (Budget Control).
   head: text(40),
   subHead: optText(60),
   type: oneOf(valuesOf(TYPES)),
@@ -88,9 +88,9 @@ export async function budgetControl(input: ControlInput) {
           message: `${year.name} (${year.code}) is Closed for this estate: expenses in it cannot be added or changed.`,
         }
       : null;
-  // RP1-295: the head must be an Active head of the estate's year allowed for the department (the edited expense
+  // RP1-295: the head must be an Active head (RP1-299: common list) allowed for the department (the edited expense
   // may keep its Inactive head).
-  const book = await headBook(input.estate, fy);
+  const book = await headBook();
   const before = input.exclude
     ? await db.budgetExpense.findFirst({ where: { id: input.exclude }, select: { head: true } })
     : null;
@@ -269,7 +269,7 @@ export const budgetExpensesRouter = defineResource('/budget-expenses', {
       });
       if (!d) fields.costCenter = 'Select a division of this estate or another cost center from the list.';
     }
-    // RP1-295 the sub head of the estate's year head (an edited expense may keep its Inactive one).
+    // RP1-295 the sub head of the head (an edited expense may keep its Inactive one).
     if (values.subHead !== null && values.subHead !== undefined && values.subHead !== '') {
       const y = estate ? await yearOfDate(estate.id, date) : null;
       if (y) {
@@ -277,7 +277,7 @@ export const budgetExpensesRouter = defineResource('/budget-expenses', {
           ? await db.budgetExpense.findFirst({ where: { id }, select: { head: true, subHead: true } })
           : null;
         const issue = subHeadProblem(
-          await headBook(estate?.id, y.code),
+          await headBook(),
           values.head,
           values.subHead,
           new Set(saved ? [`${saved.head}|${saved.subHead ?? ''}`] : []),
@@ -339,10 +339,8 @@ export const budgetExpensesRouter = defineResource('/budget-expenses', {
     canMarkPaid: row.type === 'COMMITMENT',
   }),
   enrich: async (rows) => {
-    // RP1-295 head names from the estate + year's Budget Heads.
-    const books = await headBooks(
-      rows.map((r) => ({ estate: String(r.estate), financialYear: String(r.financialYear) })),
-    );
+    // RP1-295 head names from Master Data → Budget Head.
+    const books = await headBook();
     const ids = [...new Set(rows.map((r) => String(r.costCenter)).filter((v) => !OTHERS.includes(v)))];
     const divisions = new Map(
       ids.length
@@ -369,8 +367,8 @@ export const budgetExpensesRouter = defineResource('/budget-expenses', {
           costCenterLabel:
             labelIn(OTHER_COST_CENTERS, r.costCenter) ?? divisions.get(String(r.costCenter)) ?? null,
           budgetCode: budgets.get(String(r.budget)) ?? null,
-          headLabel: r.head ? books.of(r.estate, r.financialYear).label(r.head) : null,
-          subHeadLabel: books.of(r.estate, r.financialYear).subLabel(r.head, r.subHead),
+          headLabel: r.head ? books.label(r.head) : null,
+          subHeadLabel: books.subLabel(r.head, r.subHead),
         },
       ]),
     );

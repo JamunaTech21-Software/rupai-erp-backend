@@ -69,7 +69,7 @@ export function methodPercents(method: string, seasonal: number[]) {
 }
 
 const lineSchema = z.object({
-  // RP1-295: a head of the estate's year in Master Data → Budget Head (checked in `lineProblems`).
+  // RP1-295: a head in Master Data → Budget Head (RP1-299: common list) (checked in `lineProblems`).
   head: text(40),
   department: oneOf(valuesOf(BUDGET_DEPARTMENTS)),
   costCenter: text(26),
@@ -161,7 +161,7 @@ async function nextBudgetCode(financialYear: string) {
 }
 
 /**
- * Problems of the lines against the budget (head of the estate's year, category, cost center, %), by
+ * Problems of the lines against the budget (head in Master Data → Budget Head, category, cost center, %), by
  * `lines.<i>.<field>`. RP1-295: each line's category is set here from its head (`kept`: heads the saved budget
  * already holds may be Inactive).
  */
@@ -172,7 +172,7 @@ async function lineProblems(
 ) {
   const fields: Record<string, string> = {};
   const estate = typeof values.estate === 'string' ? values.estate : '';
-  const book = await headBook(estate, values.financialYear);
+  const book = await headBook();
   const divisionIds = new Set(
     (await db.division.findMany({ where: { estate, deletedAt: null }, select: { id: true } })).map(
       (d) => d.id,
@@ -225,7 +225,7 @@ export const budgetsRouter = defineResource('/budgets', {
         category: 'OPEX',
         monthAmounts: monthAmounts(Number(row.annualAmount), row.monthPercents as number[]),
       }),
-      decorate: async (rows, parent) => labelLines(rows, await headBook(parent.estate, parent.financialYear)),
+      decorate: async (rows) => labelLines(rows, await headBook()),
     },
   ],
   orderBy: [{ financialYear: 'desc' }, { budgetCode: 'desc' }, { id: 'asc' }],
@@ -453,15 +453,9 @@ const TEMPLATE_HEADERS = [
   ...MONTH_SHORT.map((m) => `${m} %`),
 ];
 
-/** RP1-295 the Lists sheet holds the Active heads of `?budget=` (or `?estate=&financialYear=`). */
-budgetExtrasRouter.get('/import-template', async (req, res) => {
-  const budgetId = typeof req.query.budget === 'string' ? req.query.budget : '';
-  const owner = budgetId
-    ? await db.budget.findFirst({ where: { id: budgetId }, select: { estate: true, financialYear: true } })
-    : null;
-  const heads = (
-    await headBook(owner?.estate ?? req.query.estate, owner?.financialYear ?? req.query.financialYear)
-  ).heads.filter((h) => h.active);
+/** RP1-299 the Lists sheet holds the Active heads of Master Data → Budget Head. */
+budgetExtrasRouter.get('/import-template', async (_req, res) => {
+  const heads = (await headBook()).heads.filter((h) => h.active);
   const book = new ExcelJS.Workbook();
   const sheet = book.addWorksheet('Budget Heads');
   sheet.addRow(TEMPLATE_HEADERS);
@@ -552,7 +546,7 @@ budgetExtrasRouter.post('/:id/import', async (req, res) => {
   const sheet = book.worksheets[0];
   if (!sheet) throw new AppError('VALIDATION', VALIDATION, { file: 'The file has no sheet.' });
   const settings = await budgetSettings();
-  const heads = await headBook(budget.estate, budget.financialYear);
+  const heads = await headBook();
   const divisions = await db.division.findMany({
     where: { estate: budget.estate, deletedAt: null },
     select: { id: true, divisionName: true },

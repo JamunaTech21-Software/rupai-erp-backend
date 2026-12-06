@@ -430,7 +430,7 @@ budgetApprovalsRouter.get('/:docType/:id', async (req, res) => {
     });
     if (!r) throw notFound('Budget revision');
     row = r;
-    const book = await headBook(r.estate, r.financialYear);
+    const book = await headBook();
     const change = sum(r.lines.map((l) => Number(l.revisionAmount)));
     const heads = new Set(r.lines.map((l) => l.head));
     const current = sum(
@@ -475,7 +475,7 @@ budgetApprovalsRouter.get('/:docType/:id', async (req, res) => {
     const r = await db.budgetTransfer.findFirst({ where: { id, deletedAt: null }, include: { lines: true } });
     if (!r) throw notFound('Budget transfer');
     row = r;
-    const book = await headBook(r.estate, r.financialYear);
+    const book = await headBook();
     details = {
       requestCode: r.code,
       title: r.title,

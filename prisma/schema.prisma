@@ -225,7 +225,6 @@ model Estate {
   budgets         Budget[]
   budgetExpenses  BudgetExpense[]
   financialYears  FinancialYear[]
-  budgetHeads     BudgetHead[]
 
   @@index([estateCode])
   @@index([deletedAt, createdAt])
@@ -1415,7 +1414,6 @@ model FinancialYear {
   budgetExpenses    BudgetExpense[]
   budgetRevisions   BudgetRevision[]
   budgetTransfers   BudgetTransfer[]
-  budgetHeads       BudgetHead[]
   estateRef         Estate             @relation(fields: [estate], references: [id])
 
   /// Unique per estate, deleted rows too (the budget tables link to it).
@@ -1424,38 +1422,33 @@ model FinancialYear {
   @@map("financial_years")
 }
 
-/// RP1-294 Budget Head (Master Data; no design, decision 2026-12-06): the heads of one estate for one of its
-/// financial years (RP1-291), replacing the fixed list of RP1-242. Code unique within estate + year (deleted rows
-/// too); OPEX or CAPEX; the budget departments that may use it; sub heads as rows.
+/// RP1-294 / RP1-299 Budget Head (Master Data; no design, decision 2026-12-06): one common list for every estate
+/// and financial year, replacing the fixed list of RP1-242. Code unique (deleted rows too); OPEX or CAPEX; the budget
+/// departments that may use it; sub heads as rows.
 model BudgetHead {
-  id            String    @id @db.Char(26)
-  estate        String    @map("estate_id") @db.Char(26)
-  financialYear String    @map("financial_year") @db.VarChar(9)
-  code          String    @db.VarChar(40)
-  name          String    @db.VarChar(120)
+  id          String    @id @db.Char(26)
+  code        String    @unique @db.VarChar(40)
+  name        String    @db.VarChar(120)
   /// OPEX | CAPEX
-  category      String    @db.VarChar(10)
+  category    String    @db.VarChar(10)
   /// Budget department values (AGRICULTURE, …) that may use the head.
-  departments   Json
+  departments Json
   /// KG | LTR | … (budget units)
-  unit          String?   @db.VarChar(20)
-  sortOrder     Int       @default(0) @map("sort_order")
+  unit        String?   @db.VarChar(20)
+  sortOrder   Int       @default(0) @map("sort_order")
   /// ACTIVE | INACTIVE
-  status        String    @default("ACTIVE") @db.VarChar(10)
-  description   String?   @db.Text
-  createdAt     DateTime  @default(now()) @map("created_at")
-  createdBy     String    @map("created_by") @db.Char(26)
-  updatedAt     DateTime  @updatedAt @map("updated_at")
-  updatedBy     String    @map("updated_by") @db.Char(26)
-  deletedAt     DateTime? @map("deleted_at")
-  deletedBy     String?   @map("deleted_by") @db.Char(26)
+  status      String    @default("ACTIVE") @db.VarChar(10)
+  description String?   @db.Text
+  createdAt   DateTime  @default(now()) @map("created_at")
+  createdBy   String    @map("created_by") @db.Char(26)
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+  updatedBy   String    @map("updated_by") @db.Char(26)
+  deletedAt   DateTime? @map("deleted_at")
+  deletedBy   String?   @map("deleted_by") @db.Char(26)
 
-  estateRef        Estate          @relation(fields: [estate], references: [id])
-  financialYearRef FinancialYear   @relation(fields: [estate, financialYear], references: [estate, code], onDelete: Restrict, onUpdate: Restrict)
-  subHeads         BudgetSubHead[]
+  subHeads BudgetSubHead[]
 
-  @@unique([estate, financialYear, code])
-  @@index([deletedAt, estate, financialYear, sortOrder])
+  @@index([deletedAt, sortOrder])
   @@map("budget_heads")
 }
 

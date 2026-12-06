@@ -165,22 +165,11 @@ export const financialYearsRouter = defineResource('/financial-years', {
         };
         if (Object.values(changed).some(Boolean)) {
           const used = await usedBy(pairOf(before));
-          if (used) {
+          if (used)
             for (const [k, v] of Object.entries(changed))
               if (v)
                 fields[k] =
                   `${before.code} is used by ${used} budget record${used === 1 ? '' : 's'}: its estate, code and dates cannot change.`;
-          } else if (changed.estate || changed.code) {
-            // RP1-294: Budget Heads link to the estate + code.
-            const heads = await db.budgetHead.count({
-              where: { estate: before.estate, financialYear: before.code },
-            });
-            if (heads)
-              for (const k of ['estate', 'code'] as const)
-                if (changed[k])
-                  fields[k] =
-                    `${before.code} has ${heads} budget head${heads === 1 ? '' : 's'}: its estate and code cannot change.`;
-          }
         }
       }
     }

@@ -73,7 +73,7 @@ async function budgetWithLines(id: string) {
     include: { lines: { orderBy: { position: 'asc' } }, estateRef: { select: { estateName: true } } },
   });
   if (!b) return null;
-  const book = await headBook(b.estate, b.financialYear);
+  const book = await headBook();
   const lines: BLine[] = b.lines.map((l) => ({
     id: l.id,
     head: l.head,

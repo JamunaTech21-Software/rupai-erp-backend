@@ -1,12 +1,12 @@
 import { docsPaths } from '../../docs/openapi.js';
 import { db } from '../../lib/db.js';
 import { optionsRouter } from '../../lib/resource.js';
-import { anyHeadBook, headBook } from './headBook.js';
+import { headBook } from './headBook.js';
 import { plannedOf } from './planned.js';
 
 /**
- * RP1-242 B.2 budget lists. RP1-295: Budget Heads and Sub Heads come from Master Data → Budget Head (RP1-294, per
- * estate and financial year; `headBook.ts`) instead of the fixed list of 2026-11-26. Budget has its
+ * RP1-242 B.2 budget lists. RP1-295: Budget Heads and Sub Heads come from Master Data → Budget Head (RP1-294 / RP1-299: one
+ * common list; `headBook.ts`) instead of the fixed list of 2026-11-26. Budget has its
  * own six departments, the ones the designs use (the Employees list is a different, HR one). Division / Cost
  * Center: the estate's divisions plus All Divisions, Estate Office and Factory.
  */
@@ -49,22 +49,18 @@ const numbered = <T extends object>(list: T[]) => list.map((o, i) => ({ id: i + 
 const q = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
 
 /**
- * RP1-295 Budget Head dropdown from Master Data → Budget Head: the Active heads of `?estate=&financialYear=` (or of
- * `?budget=`'s estate + year), `?category=OPEX|CAPEX` (BOTH / ALL: both), `?department=` the heads allowed for it.
- * RP1-283 with `?budget=`: only the heads the annual budget planned (for the department), with `plannedAmount`.
- * With estate + year (no budget): `planned` marks the heads the estate's Approved budget planned for the department,
- * listed first (Expense Entry). Without estate + year: every head name once (old pages until they send them).
+ * RP1-295 / RP1-299 Budget Head dropdown from Master Data → Budget Head (one common list): Active heads,
+ * `?category=OPEX|CAPEX` (BOTH / ALL: both), `?department=` the heads allowed for it. RP1-283 with `?budget=`: only
+ * the heads the annual budget planned (for the department), with `plannedAmount`. With `?estate=&financialYear=`
+ * (Expense Entry): `planned` marks the heads the estate's Approved budget planned for the department, listed first.
  */
 optionsRouter.get('/budget-heads', async (req, res) => {
   const category = q(req.query.category).toUpperCase();
   const budget = q(req.query.budget);
   const department = q(req.query.department);
-  const owner = budget
-    ? await db.budget.findFirst({ where: { id: budget }, select: { estate: true, financialYear: true } })
-    : null;
-  const estate = owner?.estate ?? q(req.query.estate);
-  const financialYear = owner?.financialYear ?? q(req.query.financialYear);
-  const book = estate && financialYear ? await headBook(estate, financialYear) : await anyHeadBook();
+  const estate = q(req.query.estate);
+  const financialYear = q(req.query.financialYear);
+  const book = await headBook();
   let list = book.heads.filter(
     (h) =>
       h.active &&
@@ -83,8 +79,8 @@ optionsRouter.get('/budget-heads', async (req, res) => {
       where: { estate, financialYear, deletedAt: null, status: 'APPROVED' },
       select: { lines: { select: { department: true, head: true } } },
     });
-    planned = new Set((approved?.lines ?? []).filter(mine).map((l) => l.head));
-    const set = planned;
+    const set = new Set((approved?.lines ?? []).filter(mine).map((l) => l.head));
+    planned = set;
     list = [...list.filter((h) => set.has(h.value)), ...list.filter((h) => !set.has(h.value))];
   }
   res.json(
@@ -104,16 +100,10 @@ optionsRouter.get('/budget-heads', async (req, res) => {
   );
 });
 
-/** RP1-295 the Active sub heads of `?head=` in `?estate=&financialYear=` (or `?budget=`'s); all heads' when no head. */
+/** RP1-295 / RP1-299 the Active sub heads of `?head=`; all Active heads' when no head. */
 optionsRouter.get('/budget-sub-heads', async (req, res) => {
   const head = q(req.query.head);
-  const budget = q(req.query.budget);
-  const owner = budget
-    ? await db.budget.findFirst({ where: { id: budget }, select: { estate: true, financialYear: true } })
-    : null;
-  const estate = owner?.estate ?? q(req.query.estate);
-  const financialYear = owner?.financialYear ?? q(req.query.financialYear);
-  const book = estate && financialYear ? await headBook(estate, financialYear) : await anyHeadBook();
+  const book = await headBook();
   const heads = head ? book.heads.filter((h) => h.value === head) : book.heads.filter((h) => h.active);
   res.json(
     numbered(
@@ -196,14 +186,14 @@ docsPaths['/options/budget-heads'] = {
   get: {
     tags: ['Budget'],
     summary:
-      'RP1-295 Active heads of ?estate=&financialYear= (Master Data → Budget Head), ?category=OPEX|CAPEX|BOTH, ?department=; ?budget= only the planned ones with plannedAmount; with estate + year `planned` (planned first)',
+      'RP1-299 Active heads of Master Data → Budget Head (common list), ?category=OPEX|CAPEX|BOTH, ?department=; ?budget= only the planned ones with plannedAmount; ?estate=&financialYear= marks `planned` (planned first)',
     responses: { '200': { description: 'list' } },
   },
 };
 docsPaths['/options/budget-sub-heads'] = {
   get: {
     tags: ['Budget'],
-    summary: 'Active sub heads of ?head= in ?estate=&financialYear= (or ?budget=)',
+    summary: 'Active sub heads of ?head=',
     responses: { '200': { description: 'list' } },
   },
 };
