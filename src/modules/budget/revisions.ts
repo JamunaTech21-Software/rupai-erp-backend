@@ -21,7 +21,7 @@ import {
   norm,
   round2,
 } from './budgets.js';
-import { anyHeadBook, headBook, headProblem } from './headBook.js';
+import { headBook, headProblem } from './headBook.js';
 import { BUDGET_DEPARTMENTS, CATEGORY_LABELS, labelIn } from './heads.js';
 import { changeHead, nextPosition } from './headChanges.js';
 import { budgetSettings, codeOf, fyLabel } from './settings.js';
@@ -57,7 +57,7 @@ const isoDate = (v: unknown) =>
 const money = (v: number) => v.toLocaleString('en-IN');
 
 const lineSchema = z.object({
-  // RP1-295: a head of the budget's estate + year in Master Data → Budget Head (checked in `lineProblems`).
+  // RP1-295: a head in Master Data → Budget Head (RP1-299: common list) (checked in `lineProblems`).
   head: text(40),
   revisionAmount: signedNum().refine((v) => Math.abs(v) < 1e13, 'Too large.'),
   remarks: optText(250),
@@ -116,8 +116,8 @@ async function lineProblems(
   const fields: Record<string, string> = {};
   if (!lines.length) return { lines: 'Add at least one budget line.' };
   const spent = await spending(b.estate, b.financialYear);
-  // RP1-295 heads of the budget's estate + year; one the department already holds may be Inactive.
-  const book = await headBook(b.estate, b.financialYear);
+  // RP1-295 common Budget Heads (RP1-299); one the department already holds may be Inactive.
+  const book = await headBook();
   const held = new Set(b.lines.filter((x) => x.department === department).map((x) => x.head));
   const seen = new Set<string>();
   lines.forEach((l, i) => {
@@ -177,7 +177,7 @@ async function impact(
   opts: { exclude?: string; originals?: Map<string, number> } = {},
 ) {
   const settings = await budgetSettings();
-  const book = await headBook(b.estate, b.financialYear);
+  const book = await headBook();
   const deptLines = b.lines.filter((x) => x.department === department);
   const rows = lines.map((l, i) => {
     const mine = deptLines.filter((x) => x.head === l.head);
@@ -552,7 +552,7 @@ budgetRevisionExtrasRouter.get('/department-heads', async (req, res) => {
   const lines = b.lines.filter(
     (l) => l.department === q('department') && (!q('category') || l.category === q('category')),
   );
-  const book = await headBook(b.estate, b.financialYear);
+  const book = await headBook();
   const heads = [...new Set(lines.map((l) => l.head))].map((h) => ({
     head: h,
     headLabel: book.label(h),
@@ -624,7 +624,7 @@ budgetRevisionExtrasRouter.get('/:id/workflow', async (req, res) => {
 budgetRevisionExtrasRouter.get('/import-template', async (req, res) => {
   const q = (k: string) => (typeof req.query[k] === 'string' ? req.query[k].trim() : '');
   const b = q('budget') ? await approvedBudget(q('budget')) : null;
-  const names = b ? await headBook(b.estate, b.financialYear) : await anyHeadBook();
+  const names = b ? await headBook() : await headBook();
   const book = new ExcelJS.Workbook();
   const sheet = book.addWorksheet('Revision Lines');
   sheet.addRow(['Budget Head', 'Revision Amount (৳)', 'Remarks']);
@@ -662,7 +662,7 @@ budgetRevisionExtrasRouter.post('/import', async (req, res) => {
   const lines: RLine[] = [];
   // RP1-295 names from the budget's heads when `budget` is sent (else any head; the save checks again).
   const owner = typeof body.budget === 'string' ? await approvedBudget(body.budget) : null;
-  const names = owner ? await headBook(owner.estate, owner.financialYear) : await anyHeadBook();
+  const names = owner ? await headBook() : await headBook();
   sheet.eachRow((row, n) => {
     if (n === 1) return;
     const v = (i: number) => cellValue(row.getCell(i).value);

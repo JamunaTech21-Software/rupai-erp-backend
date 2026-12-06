@@ -22,7 +22,7 @@ import {
   norm,
   round2,
 } from './budgets.js';
-import { bookOfBudget, headBook, headProblem, subHeadProblem } from './headBook.js';
+import { headBook, headProblem, subHeadProblem } from './headBook.js';
 import { BUDGET_DEPARTMENTS, CATEGORY_LABELS, OTHER_COST_CENTERS, UNITS, labelIn } from './heads.js';
 import { ALLOCATION_METHODS, budgetSettings, codeOf, fyLabel } from './settings.js';
 import { EDITABLE, STATUSES, registerWorkflowDoc, statusLabel, workflowView } from './workflow.js';
@@ -47,7 +47,7 @@ const OTHERS = valuesOf(OTHER_COST_CENTERS);
 const numbered = <T extends object>(l: T[]) => l.map((o, i) => ({ id: i + 1, ...o }));
 
 const lineSchema = z.object({
-  // RP1-295: a head of the annual budget's estate + year in Master Data → Budget Head (checked in `check`).
+  // RP1-295: an Active head in Master Data → Budget Head (RP1-299: common list) (checked in `check`).
   head: text(40),
   subHead: optText(60),
   unit: optOneOf(valuesOf(UNITS)),
@@ -139,8 +139,8 @@ async function nextCode(financialYear: string) {
   return codeOf(n, year, max + 1);
 }
 
-const lineLabels = async (rows: Record<string, unknown>[], parent: Record<string, unknown>) => {
-  const book = await headBook(parent.estate, parent.financialYear);
+const lineLabels = async (rows: Record<string, unknown>[]) => {
+  const book = await headBook();
   return rows.map((r) => ({
     ...r,
     headLabel: r.head ? book.label(r.head) : null,
@@ -215,8 +215,8 @@ export const departmentBudgetsRouter = defineResource('/department-budgets', {
         fields.costCenter = 'Select a division of this estate or another cost center from the list.';
     }
     Object.assign(fields, await attachmentProblems(values.attachments));
-    // RP1-295 heads of the annual budget's estate + year; heads and sub heads the saved one holds may be Inactive.
-    const book = await bookOfBudget(values.budget);
+    // RP1-295 common Budget Heads (RP1-299); heads and sub heads the saved one holds may be Inactive.
+    const book = await headBook();
     const saved = id
       ? await db.departmentBudgetLine.findMany({
           where: { departmentBudgetId: id },
@@ -549,7 +549,7 @@ departmentBudgetExtrasRouter.post('/import', async (req, res) => {
     where: { estate: annual.estate, deletedAt: null },
     select: { id: true, divisionName: true },
   });
-  const heads = await headBook(annual.estate, annual.financialYear);
+  const heads = await headBook();
   const inBudget = new Set(annual.lines.map((l) => l.department));
   const fields: Record<string, string> = {};
   const groups = new Map<
