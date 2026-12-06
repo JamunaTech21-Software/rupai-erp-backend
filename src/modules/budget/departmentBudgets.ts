@@ -66,7 +66,11 @@ const lineSchema = z.object({
 const schema = z.object({
   budgetName: text(150),
   budget: ref(),
-  budgetType: oneOf(valuesOf(BUDGET_TYPES)),
+  // RP1-301: one value only (Annual); left out → Annual.
+  budgetType: z.preprocess(
+    (v) => (v === undefined || v === null || v === '' ? 'ANNUAL' : v),
+    oneOf(valuesOf(BUDGET_TYPES)),
+  ),
   department: oneOf(valuesOf(BUDGET_DEPARTMENTS)),
   // Add Department Budget has no Division field: the whole department.
   costCenter: z.preprocess(
