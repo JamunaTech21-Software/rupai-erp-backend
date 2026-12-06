@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 
+import { BUDGET_DEPARTMENTS, departmentLabel, isDepartment } from './departments.js';
 import ExcelJS from 'exceljs';
 import { Router } from 'express';
 
@@ -15,7 +16,7 @@ import { z } from '../../lib/validation.js';
 import { uploadRoot } from '../files/service.js';
 import { MONTH_SHORT, cellValue, labelLines, methodPercents, norm, round2 } from './budgets.js';
 import { type HeadBook, headBook } from './headBook.js';
-import { BUDGET_DEPARTMENTS, OTHER_COST_CENTERS, labelIn } from './heads.js';
+import { OTHER_COST_CENTERS, labelIn } from './heads.js';
 import { ALLOCATION_METHODS, budgetSettings, codeOf, fyLabel } from './settings.js';
 import { EDITABLE, STATUSES, registerWorkflowDoc, statusLabel, workflowView } from './workflow.js';
 import { budgetYearProblem } from '../master/yearLookup.js';
@@ -108,8 +109,7 @@ function readFilters(q: Record<string, unknown>) {
   const category = (s('category') || 'ALL').toUpperCase();
   if (!valuesOf(CATEGORY_FILTER).includes(category)) fields.category = 'Select a value from the list.';
   const department = s('department') === 'ALL' ? '' : s('department');
-  if (department && !valuesOf(BUDGET_DEPARTMENTS).includes(department))
-    fields.department = 'Select a value from the list.';
+  if (department && !isDepartment(department)) fields.department = 'Select a value from the list.';
   return { view, category, department, fields };
 }
 
@@ -139,10 +139,7 @@ function grid(
       key: g.key,
       department: view === 'HEAD' ? null : first.department,
       head: view === 'HEAD' ? first.head : null,
-      label:
-        view === 'HEAD'
-          ? first.headLabel
-          : (labelIn(BUDGET_DEPARTMENTS, first.department) ?? first.department),
+      label: view === 'HEAD' ? first.headLabel : (departmentLabel(first.department) ?? first.department),
       category: first.category,
       categoryLabel: first.category,
       annualAmount: annual,

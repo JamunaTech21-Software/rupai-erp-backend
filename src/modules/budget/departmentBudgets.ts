@@ -1,5 +1,12 @@
 import { join } from 'node:path';
 
+import {
+  BUDGET_DEPARTMENTS,
+  departmentField,
+  departmentLabel,
+  departmentProblem,
+  isDepartment,
+} from './departments.js';
 import ExcelJS from 'exceljs';
 import { Router } from 'express';
 
@@ -23,7 +30,7 @@ import {
   round2,
 } from './budgets.js';
 import { headBook, headProblem, subHeadProblem } from './headBook.js';
-import { BUDGET_DEPARTMENTS, CATEGORY_LABELS, OTHER_COST_CENTERS, UNITS, labelIn } from './heads.js';
+import { CATEGORY_LABELS, OTHER_COST_CENTERS, UNITS, labelIn } from './heads.js';
 import { ALLOCATION_METHODS, budgetSettings, codeOf, fyLabel } from './settings.js';
 import { EDITABLE, STATUSES, registerWorkflowDoc, statusLabel, workflowView } from './workflow.js';
 import { budgetYearProblem } from '../master/yearLookup.js';
@@ -71,7 +78,7 @@ const schema = z.object({
     (v) => (v === undefined || v === null || v === '' ? 'ANNUAL' : v),
     oneOf(valuesOf(BUDGET_TYPES)),
   ),
-  department: oneOf(valuesOf(BUDGET_DEPARTMENTS)),
+  department: departmentField(),
   // Add Department Budget has no Division field: the whole department.
   costCenter: z.preprocess(
     (v) => (v === undefined || v === null || v === '' ? 'ALL_DIVISIONS' : v),
@@ -188,11 +195,13 @@ export const departmentBudgetsRouter = defineResource('/department-budgets', {
     // RP1-287: the year must be an Open year of Master Data → Financial Year.
     const yearIssue = await budgetYearProblem(values.budget);
     if (yearIssue) fields.financialYear = yearIssue;
+    let keptDepartment: string | undefined;
     if (id) {
       const before = await db.departmentBudget.findFirst({
         where: { id, deletedAt: null },
-        select: { status: true },
+        select: { status: true, department: true },
       });
+      keptDepartment = before?.department;
       if (before && !EDITABLE.includes(before.status))
         fields.status = `This department budget is ${statusLabel(before.status)}: only a Draft or Returned one can be edited.`;
     }
@@ -200,16 +209,18 @@ export const departmentBudgetsRouter = defineResource('/department-budgets', {
       where: { id: String(values.budget), deletedAt: null },
       include: { lines: { select: { department: true, category: true, head: true } } },
     });
+    // RP1-305 an Inactive department only on a department budget that already had it.
+    const deptIssue = departmentProblem(values.department, keptDepartment ? [keptDepartment] : []);
     // RP1-283 only what the annual budget planned: department, then category and line heads of that department.
     const planned = (annual?.lines ?? []).filter((l) => l.department === values.department);
-    const departmentLabel = labelIn(BUDGET_DEPARTMENTS, values.department);
+    const deptName = departmentLabel(values.department);
     if (!annual) fields.budget = 'Select an annual budget.';
     else if (annual.status !== 'APPROVED')
       fields.budget = `${annual.budgetCode} is ${statusLabel(annual.status)}: pick an Approved annual budget.`;
     else if (!planned.length)
       fields.department = `Nothing is planned for this department in ${annual.budgetCode}. Pick a planned department.`;
     else if (!planned.some((l) => l.category === values.category))
-      fields.category = `${departmentLabel} has no ${String(values.category)} planned in ${annual.budgetCode}.`;
+      fields.category = `${deptName} has no ${String(values.category)} planned in ${annual.budgetCode}.`;
     if (annual && typeof values.costCenter === 'string' && !OTHERS.includes(values.costCenter)) {
       const division = await db.division.findFirst({
         where: { id: values.costCenter, estate: annual.estate, deletedAt: null },
@@ -242,14 +253,14 @@ export const departmentBudgetsRouter = defineResource('/department-budgets', {
         planned.length &&
         !planned.some((p) => p.head === l.head)
       )
-        fields[`lines.${i}.head`] =
-          `This head is not planned for ${departmentLabel} in ${annual.budgetCode}.`;
+        fields[`lines.${i}.head`] = `This head is not planned for ${deptName} in ${annual.budgetCode}.`;
       const subIssue = head ? subHeadProblem(book, l.head, l.subHead, keptSubs) : undefined;
       if (subIssue) fields[`lines.${i}.subHead`] = subIssue;
       const sum = ((l.monthPercents ?? []) as number[]).reduce((s, p) => s + p, 0);
       if (Math.abs(sum - 100) > 0.01)
         fields[`lines.${i}.monthPercents`] = `The 12 monthly % must add up to 100 (now ${round2(sum)}).`;
     });
+    if (deptIssue) fields.department = deptIssue;
     return fields;
   },
   // Estate and financial year always follow the annual budget.
@@ -264,7 +275,7 @@ export const departmentBudgetsRouter = defineResource('/department-budgets', {
   extend: (row) => ({
     financialYearLabel: fyLabel(String(row.financialYear)),
     budgetTypeLabel: labelIn(BUDGET_TYPES, row.budgetType),
-    departmentLabel: labelIn(BUDGET_DEPARTMENTS, row.department),
+    departmentLabel: departmentLabel(row.department),
     categoryLabel: labelIn(CATEGORIES, row.category),
     statusLabel: statusLabel(row.status),
     preparedBy: row.createdBy,
@@ -433,8 +444,7 @@ departmentBudgetExtrasRouter.get('/appropriation-check', async (req, res) => {
   const q = (k: string) => (typeof req.query[k] === 'string' ? req.query[k].trim() : '');
   const fields: Record<string, string> = {};
   if (!q('budget')) fields.budget = 'Select an annual budget.';
-  if (!valuesOf(BUDGET_DEPARTMENTS).includes(q('department')))
-    fields.department = 'Select a value from the list.';
+  if (!isDepartment(q('department'))) fields.department = 'Select a value from the list.';
   const amount = q('amount') === '' ? 0 : Number(q('amount'));
   if (!(amount >= 0)) fields.amount = 'Must be 0 or more.';
   if (Object.keys(fields).length) throw new AppError('VALIDATION', VALIDATION, fields);
@@ -643,7 +653,7 @@ departmentBudgetExtrasRouter.post('/import', async (req, res) => {
     for (const g of groups.values()) {
       const id = newId();
       const code = `${prefix}${String(seq++).padStart(digits, '0')}`;
-      const budgetName = `${labelIn(BUDGET_DEPARTMENTS, g.department)?.replace(/ \(.*\)$/, '') ?? g.department} – ${g.category} Budget`;
+      const budgetName = `${departmentLabel(g.department)?.replace(/ \(.*\)$/, '') ?? g.department} – ${g.category} Budget`;
       await tx.departmentBudget.create({
         data: {
           id,

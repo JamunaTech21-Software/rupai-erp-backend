@@ -1,8 +1,9 @@
 import { db } from '../../lib/db.js';
+import { BUDGET_DEPARTMENTS, departmentLabel, isDepartment } from './departments.js';
 import { AppError } from '../../lib/errors.js';
 import { round2 } from './budgets.js';
 import { headBook } from './headBook.js';
-import { BUDGET_DEPARTMENTS, OTHER_COST_CENTERS, labelIn } from './heads.js';
+import { OTHER_COST_CENTERS } from './heads.js';
 import { budgetSettings, defaultYearFor, fyLabel } from './settings.js';
 import { monthsOf, rangeOf, yearByCode } from '../master/yearLookup.js';
 import { todayDhaka } from '../weather/entries.js';
@@ -53,8 +54,7 @@ export async function loadReport(query: Record<string, unknown>) {
       ? 'Select a financial year of this estate from the list.'
       : 'Select a financial year from the list.';
   const department = q('department') === 'ALL' ? '' : q('department');
-  if (department && !BUDGET_DEPARTMENTS.some((d) => d.value === department))
-    fields.department = 'Select a value from the list.';
+  if (department && !isDepartment(department)) fields.department = 'Select a value from the list.';
   const division = q('division') === 'ALL' ? '' : q('division');
   const category = (q('category') || 'ALL').toUpperCase();
   if (!['ALL', 'OPEX', 'CAPEX'].includes(category)) fields.category = 'Select a value from the list.';
@@ -177,7 +177,7 @@ export async function loadReport(query: Record<string, unknown>) {
       financialYear: fy,
       financialYearLabel: fyLabel(fy),
       department: department || null,
-      departmentLabel: labelIn(BUDGET_DEPARTMENTS, department),
+      departmentLabel: departmentLabel(department),
       division: division || null,
       category,
       from,

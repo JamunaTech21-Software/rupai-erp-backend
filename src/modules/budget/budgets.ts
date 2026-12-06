@@ -1,5 +1,12 @@
 import { join } from 'node:path';
 
+import {
+  BUDGET_DEPARTMENTS,
+  activeDepartments,
+  departmentField,
+  departmentLabel,
+  departmentProblem,
+} from './departments.js';
 import ExcelJS from 'exceljs';
 import { Router } from 'express';
 
@@ -16,7 +23,7 @@ import { z } from '../../lib/validation.js';
 import { uploadRoot } from '../files/service.js';
 import { todayDhaka } from '../weather/entries.js';
 import { type HeadBook, headBook, headProblem } from './headBook.js';
-import { BUDGET_DEPARTMENTS, CATEGORY_LABELS, OTHER_COST_CENTERS, labelIn } from './heads.js';
+import { CATEGORY_LABELS, OTHER_COST_CENTERS, labelIn } from './heads.js';
 import {
   ALLOCATION_METHODS,
   budgetSettings,
@@ -71,7 +78,7 @@ export function methodPercents(method: string, seasonal: number[]) {
 const lineSchema = z.object({
   // RP1-295: a head in Master Data → Budget Head (RP1-299: common list) (checked in `lineProblems`).
   head: text(40),
-  department: oneOf(valuesOf(BUDGET_DEPARTMENTS)),
+  department: departmentField(),
   costCenter: text(26),
   annualAmount: num('Must be more than 0.')
     .refine((v) => v > 0, 'Must be more than 0.')
@@ -138,7 +145,7 @@ export async function labelLines(rows: Record<string, unknown>[], book: HeadBook
     ...r,
     headLabel: r.head ? book.label(r.head) : null,
     categoryLabel: CATEGORY_LABELS[String(r.category)] ?? null,
-    departmentLabel: labelIn(BUDGET_DEPARTMENTS, r.department),
+    departmentLabel: departmentLabel(r.department),
     costCenterLabel:
       labelIn(OTHER_COST_CENTERS, r.costCenter) ??
       (typeof r.costCenter === 'string' ? (divisions.get(r.costCenter) ?? null) : null),
@@ -173,6 +180,7 @@ async function lineProblems(
   values: Record<string, unknown>,
   lines: Record<string, unknown>[],
   kept: Set<string>,
+  keptDepartments: Set<string>,
 ) {
   const fields: Record<string, string> = {};
   const estate = typeof values.estate === 'string' ? values.estate : '';
@@ -183,6 +191,9 @@ async function lineProblems(
     ),
   );
   lines.forEach((l, i) => {
+    // RP1-305 an Inactive department only on a budget that already had it.
+    const deptIssue = departmentProblem(l.department, keptDepartments);
+    if (deptIssue) fields[`lines.${i}.department`] = deptIssue;
     const problem = headProblem(book, l.head, l.department, kept);
     if (problem) fields[`lines.${i}.head`] = problem;
     const head = book.head(l.head);
@@ -260,14 +271,15 @@ export const budgetsRouter = defineResource('/budgets', {
         fields.financialYear = `This estate already has a budget for ${fyLabel(fy)} (${other.budgetCode}).`;
     }
     Object.assign(fields, await attachmentProblems(values.attachments));
-    const kept = new Set(
-      id
-        ? (await db.budgetLine.findMany({ where: { budgetId: id }, select: { head: true } })).map(
-            (l) => l.head,
-          )
-        : [],
+    const saved = id
+      ? await db.budgetLine.findMany({ where: { budgetId: id }, select: { head: true, department: true } })
+      : [];
+    const kept = new Set(saved.map((l) => l.head));
+    const keptDepartments = new Set(saved.map((l) => l.department));
+    Object.assign(
+      fields,
+      await lineProblems(values, (rows?.lines ?? []) as Record<string, unknown>[], kept, keptDepartments),
     );
-    Object.assign(fields, await lineProblems(values, (rows?.lines ?? []) as Record<string, unknown>[], kept));
     return fields;
   },
   onCreate: async (values) => ({
@@ -495,12 +507,13 @@ budgetExtrasRouter.get('/import-template', async (_req, res) => {
   const lists = book.addWorksheet('Lists');
   lists.addRow(['Budget Head', 'Category', 'Department', 'Division / Cost Center', 'Allocation Method']);
   lists.getRow(1).font = { bold: true };
-  const n = Math.max(heads.length, BUDGET_DEPARTMENTS.length);
+  const departments = activeDepartments();
+  const n = Math.max(heads.length, departments.length);
   for (let i = 0; i < n; i++)
     lists.addRow([
       heads[i]?.label ?? '',
       heads[i]?.category ?? '',
-      BUDGET_DEPARTMENTS[i]?.label ?? '',
+      departments[i]?.label ?? '',
       i === 0 ? 'All Divisions, a division name, Estate Office or Factory' : '',
       ALLOCATION_METHODS[i]?.label ?? '',
     ]);

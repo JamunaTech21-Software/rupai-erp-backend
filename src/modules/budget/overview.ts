@@ -1,12 +1,13 @@
 import { Router } from 'express';
 
+import { BUDGET_DEPARTMENTS, departmentLabel, isDepartment } from './departments.js';
 import { docsPaths } from '../../docs/openapi.js';
 import { db } from '../../lib/db.js';
 import { AppError } from '../../lib/errors.js';
 import { exportFormat, sendExport } from '../../lib/export.js';
 import { round2 } from './budgets.js';
 import { headBook } from './headBook.js';
-import { BUDGET_DEPARTMENTS, CATEGORY_LABELS, labelIn } from './heads.js';
+import { CATEGORY_LABELS } from './heads.js';
 import { budgetSettings, defaultYearFor, fyLabel } from './settings.js';
 import { spending, spentOf } from './spending.js';
 import { statusLabel, workflowView } from './workflow.js';
@@ -40,8 +41,7 @@ async function build(query: Record<string, unknown>) {
   const category = (q('category') || 'ALL').toUpperCase();
   if (!CATS.includes(category)) fields.category = 'Select a value from the list.';
   const department = q('department');
-  if (department && !BUDGET_DEPARTMENTS.some((d) => d.value === department))
-    fields.department = 'Select a value from the list.';
+  if (department && !isDepartment(department)) fields.department = 'Select a value from the list.';
   if (Object.keys(fields).length || !estate) throw new AppError('VALIDATION', VALIDATION, fields);
 
   const budgets = await db.budget.findMany({
@@ -187,7 +187,7 @@ async function build(query: Record<string, unknown>) {
         percent: d.percentOfTotal,
       })),
       selectedDepartment: picked || null,
-      selectedDepartmentLabel: labelIn(BUDGET_DEPARTMENTS, picked),
+      selectedDepartmentLabel: departmentLabel(picked),
       departmentHeads: heads,
       departmentHeadsTotal: deptTotal,
       monthlyAllocation: Array.from({ length: 12 }, (_, i) => ({
@@ -197,7 +197,7 @@ async function build(query: Record<string, unknown>) {
       })),
       departmentSummary: {
         department: picked || null,
-        departmentLabel: labelIn(BUDGET_DEPARTMENTS, picked),
+        departmentLabel: departmentLabel(picked),
         opex: sumOf(mine, 'OPEX'),
         capex: sumOf(mine, 'CAPEX'),
         total: deptTotal,

@@ -1,5 +1,6 @@
 import { Router } from 'express';
 
+import { BUDGET_DEPARTMENTS, departmentLabel, departmentField, isDepartment } from './departments.js';
 import { docsPaths } from '../../docs/openapi.js';
 import { paren, show } from '../../lib/approval.js';
 import { db } from '../../lib/db.js';
@@ -12,7 +13,7 @@ import { todayDhaka } from '../weather/entries.js';
 import { attachmentProblems, round2 } from './budgets.js';
 import { changeHead, nextPosition } from './headChanges.js';
 import { type HeadBook, headBook, headProblem, subHeadProblem } from './headBook.js';
-import { BUDGET_DEPARTMENTS, labelIn } from './heads.js';
+import { labelIn } from './heads.js';
 import { budgetSettings, codeOf, defaultYearFor, fyLabel } from './settings.js';
 import { spending, spentOf } from './spending.js';
 import { EDITABLE, STATUSES, registerWorkflowDoc, statusLabel, workflowView } from './workflow.js';
@@ -51,7 +52,7 @@ const schema = z.object({
   transferDate: reqDate(),
   financialYear: text(9),
   estate: text(26),
-  department: oneOf(valuesOf(BUDGET_DEPARTMENTS)),
+  department: departmentField(),
   transferType: z.preprocess(
     (v) => (v === undefined || v === null || v === '' ? 'WITHIN_DEPARTMENT' : v),
     oneOf(valuesOf(TYPES)),
@@ -138,8 +139,7 @@ async function lineProblems(b: FullBudget, department: string, lines: TLine[]) {
     const toSub = subHeadProblem(book, l.toHead, l.toSubHead);
     if (toSub) fields[`lines.${i}.toSubHead`] = toSub;
     if (!pos.get(l.fromHead)?.budget)
-      fields[`lines.${i}.fromHead`] =
-        `${from.label} has no budget in ${labelIn(BUDGET_DEPARTMENTS, department)}.`;
+      fields[`lines.${i}.fromHead`] = `${from.label} has no budget in ${departmentLabel(department)}.`;
   });
   if (Object.keys(fields).length) return fields;
   const net = new Map<string, number>();
@@ -277,7 +277,7 @@ export const budgetTransfersRouter = defineResource('/budget-transfers', {
     if (!b)
       fields.financialYear = `There is no Approved budget for this estate in ${fyLabel(String(values.financialYear))}.`;
     else if (!b.lines.some((l) => l.department === values.department))
-      fields.department = `${labelIn(BUDGET_DEPARTMENTS, values.department)} has no budget in ${b.budgetCode}.`;
+      fields.department = `${departmentLabel(values.department)} has no budget in ${b.budgetCode}.`;
     Object.assign(fields, await attachmentProblems(values.attachments));
     if (b && !fields.department)
       Object.assign(fields, await lineProblems(b, String(values.department), asLines(rows?.lines)));
@@ -291,7 +291,7 @@ export const budgetTransfersRouter = defineResource('/budget-transfers', {
   extend: (row) => ({
     transferDate: isoDate(row.transferDate),
     financialYearLabel: fyLabel(String(row.financialYear)),
-    departmentLabel: labelIn(BUDGET_DEPARTMENTS, row.department),
+    departmentLabel: departmentLabel(row.department),
     transferTypeLabel: labelIn(TYPES, row.transferType),
     statusLabel: statusLabel(row.status),
     preparedBy: row.createdBy,
@@ -467,7 +467,7 @@ budgetTransferExtrasRouter.get('/position', async (req, res) => {
       financialYear: 'There is no Approved budget for this estate and year.',
     });
   const department = q('department');
-  if (!valuesOf(BUDGET_DEPARTMENTS).includes(department))
+  if (!isDepartment(department))
     throw new AppError('VALIDATION', VALIDATION, { department: 'Select a value from the list.' });
   const heads = q('head')
     ? [q('head')]
@@ -475,7 +475,7 @@ budgetTransferExtrasRouter.get('/position', async (req, res) => {
   res.json({
     budget: { id: b.id, budgetCode: b.budgetCode },
     department,
-    departmentLabel: labelIn(BUDGET_DEPARTMENTS, department),
+    departmentLabel: departmentLabel(department),
     heads: await positions(b, department, heads),
   });
 });
@@ -483,7 +483,7 @@ budgetTransferExtrasRouter.get('/position', async (req, res) => {
 const previewSchema = z.object({
   estate: z.string(),
   financialYear: z.string(),
-  department: oneOf(valuesOf(BUDGET_DEPARTMENTS)),
+  department: departmentField(),
   lines: z.array(lineSchema).max(100),
 });
 
