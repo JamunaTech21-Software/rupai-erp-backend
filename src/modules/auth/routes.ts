@@ -27,7 +27,12 @@ export const authRouter = Router();
 
 authRouter.post('/login', async (req, res) => {
   const body = LoginBody.parse(req.body);
-  res.json(await login(body.username, body.password));
+  res.json(
+    await login(body.username, body.password, {
+      ip: req.ip ?? null,
+      userAgent: req.get('user-agent') ?? null,
+    }),
+  );
 });
 
 authRouter.post('/refresh', async (req, res) => {

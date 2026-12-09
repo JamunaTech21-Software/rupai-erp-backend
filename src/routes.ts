@@ -48,6 +48,7 @@ import {
   regulatoryAuthoritiesRouter,
   regulatoryAuthorityExtrasRouter,
 } from './modules/master/regulatoryAuthorities.js';
+import { loginHistoryRouter } from './modules/auth/loginHistory.js';
 import { reloadDepartments } from './modules/budget/departments.js';
 import { budgetDepartmentExtrasRouter, budgetDepartmentsRouter } from './modules/master/budgetDepartments.js';
 import { budgetHeadExtrasRouter, budgetHeadsRouter } from './modules/master/budgetHeads.js';
@@ -165,6 +166,9 @@ api.use(
 
 // RP1-201 N.9 The header bell: document expiry reminders.
 api.use('/notifications', notificationsRouter);
+
+// RP1-308 Login History
+api.use('/login-history', loginHistoryRouter);
 
 // RP1-I Approval
 api.use('/approvals', approvalsRouter);

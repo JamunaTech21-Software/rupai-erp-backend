@@ -3,6 +3,8 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 /** Minimal HS256 JSON Web Tokens with node:crypto; the access token carries only the user id. */
 export interface AccessClaims {
   sub: string;
+  /** RP1-308: the session (login_history id); tokens issued before RP1-308 have none. */
+  sid?: string;
   iat: number;
   exp: number;
 }
@@ -19,9 +21,16 @@ export function signAccessToken(
   secret: string,
   ttlSeconds: number,
   now = Date.now(),
+  sessionId?: string,
 ): string {
   const iat = Math.floor(now / 1000);
-  const payload = b64url(JSON.stringify({ sub: userId, iat, exp: iat + ttlSeconds } satisfies AccessClaims));
+  const claims: AccessClaims = {
+    sub: userId,
+    ...(sessionId ? { sid: sessionId } : {}),
+    iat,
+    exp: iat + ttlSeconds,
+  };
+  const payload = b64url(JSON.stringify(claims));
   const data = `${HEADER}.${payload}`;
   return `${data}.${signature(data, secret)}`;
 }
