@@ -21,6 +21,8 @@ const Env = z.object({
   SESSION_HOURS: z.coerce.number().positive().default(8),
   /** RP1-170: a session not used for this many minutes ends (the frontend warns a minute before). */
   IDLE_MINUTES: z.coerce.number().int().positive().default(30),
+  /** RP1-308: days login history is kept (older rows are deleted by the hourly job). */
+  LOGIN_HISTORY_DAYS: z.coerce.number().int().positive().default(365),
   /** Where uploaded files are kept (a Docker volume in compose). */
   UPLOAD_DIR: z.string().default('uploads'),
   MAX_UPLOAD_MB: z.coerce.number().positive().default(10),

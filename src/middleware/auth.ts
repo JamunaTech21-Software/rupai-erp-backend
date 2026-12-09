@@ -3,12 +3,14 @@ import type { RequestHandler } from 'express';
 import { config } from '../config/env.js';
 import { unauthenticated } from '../lib/errors.js';
 import { verifyAccessToken } from '../lib/jwt.js';
-import { findActiveUser, type PublicUser } from '../modules/auth/service.js';
+import { findActiveUser, type PublicUser, sessionEnded } from '../modules/auth/service.js';
 
 declare module 'express-serve-static-core' {
   interface Request {
     /** The signed-in user; set by `requireAuth`. */
     user?: PublicUser;
+    /** RP1-308 the session (login_history id) of the access token, when it has one. */
+    sessionId?: string;
   }
 }
 
@@ -21,10 +23,11 @@ export const requireAuth: RequestHandler = (req, _res, next) => {
     next(unauthenticated());
     return;
   }
-  findActiveUser(claims.sub)
-    .then((user) => {
-      if (!user) throw unauthenticated();
+  Promise.all([findActiveUser(claims.sub), claims.sid ? sessionEnded(claims.sid) : false])
+    .then(([user, ended]) => {
+      if (!user || ended) throw unauthenticated();
       req.user = user;
+      req.sessionId = claims.sid;
       next();
     })
     .catch(next);

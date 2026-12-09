@@ -37,6 +37,7 @@ model User {
   updatedAt    DateTime  @updatedAt @map("updated_at")
 
   refreshTokens RefreshToken[]
+  loginHistory  LoginHistory[]
 
   @@map("users")
 }
@@ -52,11 +53,52 @@ model RefreshToken {
   startedAt DateTime  @map("started_at")
   revokedAt DateTime? @map("revoked_at")
   createdAt DateTime  @default(now()) @map("created_at")
+  /// RP1-308: the sign-in (login_history row) this token belongs to; carried to each new token of the session.
+  sessionId String?   @map("session_id") @db.Char(26)
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+  @@index([sessionId])
   @@map("refresh_tokens")
+}
+
+/// RP1-308 every sign-in attempt, with the IP and the device read from the browser's user agent. A successful
+/// one is a session: its refresh tokens carry its id; it ends by logout, expiry (session length or idle) or a
+/// forced logout. Kept LOGIN_HISTORY_DAYS.
+model LoginHistory {
+  id             String    @id @db.Char(26)
+  /// Null when the username matched no user.
+  userId         String?   @map("user_id") @db.Char(26)
+  /// What was typed (username or email).
+  username       String    @db.VarChar(191)
+  /// SUCCESS | FAILED
+  result         String    @db.VarChar(10)
+  /// UNKNOWN_USER | WRONG_PASSWORD | INACTIVE_USER
+  failureReason  String?   @map("failure_reason") @db.VarChar(30)
+  ip             String?   @db.VarChar(45)
+  userAgent      String?   @map("user_agent") @db.VarChar(500)
+  browser        String?   @db.VarChar(60)
+  os             String?   @db.VarChar(60)
+  /// DESKTOP | MOBILE | TABLET | OTHER
+  deviceType     String    @default("OTHER") @map("device_type") @db.VarChar(10)
+  loginAt        DateTime  @default(now()) @map("login_at")
+  /// The session's end (login + SESSION_HOURS); successful sign-ins only.
+  sessionEndsAt  DateTime? @map("session_ends_at")
+  lastActivityAt DateTime? @map("last_activity_at")
+  endedAt        DateTime? @map("ended_at")
+  /// LOGOUT | EXPIRED | FORCED
+  endedBy        String?   @map("ended_by") @db.VarChar(10)
+  /// Who forced the logout.
+  endedByUser    String?   @map("ended_by_user") @db.Char(26)
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([loginAt])
+  @@index([userId, loginAt])
+  @@index([result, loginAt])
+  @@index([endedAt, result])
+  @@map("login_history")
 }
 
 // ---------------------------------------------------------------------------------------------
